@@ -41,6 +41,34 @@ ev build --dry-run
 ev build --zipapp
 ```
 
+#### Compile a macOS app
+
+On Apple Silicon, install the application dependencies and Nuitka in the build
+environment. Configure the target in the application's `pyproject.toml`.
+
+```toml
+[tool.evok-build.macos-app]
+entry-point = "clownfish:main"
+bundle-name = "Clownfish"
+bundle-id = "tech.wispsy.clownfish"
+executable-name = "ClownfishLauncher"
+icon = "assets/Clownfish.icns"
+tkinter = true
+reentry = true
+```
+
+```sh
+ev build ../clownfish --target macos-app --dry-run
+ev build ../clownfish --target macos-app
+python scripts/qualify_clownfish.py ../clownfish/dist/Clownfish.app
+```
+
+Nuitka compiles the application. Evok sets the bundle identity, ad-hoc signs the
+bundle and checks the arm64 executable and signature before moving it to the
+output directory. The Clownfish qualifier relocates the bundle and checks
+Launch Services, Tcl/Tk resources, and an actual PTY command. A distribution
+release still needs its own clean-host signing and notarization checks.
+
 ### `ev scan [directory]`
 Audit your project's codebase using AST analysis to check for missing and dead dependencies.
 

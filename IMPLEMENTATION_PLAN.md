@@ -113,15 +113,19 @@ qualification compares a representative package through both `evok-build` and
 `uv_build`. Qualify self-hosting and each Wispsy migration separately, including
 the frontend and environment workflows.
 
-Clownfish is the first native application pilot. Its arm64 macOS build compiled
+Clownfish is the first native application target. Its arm64 macOS build compiled
 with Python 3.14, Nuitka 4.4, and Clang. The relocated bundle passed Clownfish's
 Tk initialization and headless PTY smoke checks, with the Tcl/Tk data and
 application icon present. The trial used an executable basename distinct from
 the Python resource directory on a case-insensitive filesystem. Its entry
 point resolved the bundled executable for Clownfish's PTY trampoline, and
-Nuitka's self-execution guard was disabled for that invocation. Preserve the
-existing bundle identifier and qualify signed distribution on a clean host
-when promoting the pilot to an Evok build target.
+Nuitka's self-execution guard was disabled for that invocation. The opt-in
+`macos-app` target retains the existing bundle identifier. [Issue #22](https://github.com/wispsy/evok/issues/22)
+tracks clean-host signing and production qualification.
+
+The [Evok Project](https://github.com/orgs/wispsy/projects/24) records the
+[backend foundation](https://github.com/wispsy/evok/pull/20) and
+[package compatibility](https://github.com/wispsy/evok/pull/23) as completed work.
 
 For import intelligence, use Astree's standard-library Python adapter and
 Echidnae's Python-to-JavaScript compiler module graph as references. A
