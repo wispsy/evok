@@ -3,6 +3,7 @@ import zipfile
 from email.parser import BytesParser
 from pathlib import Path
 
+import pytest
 from evok_build import Builder
 
 from evok.builder import build_sdist, build_wheel, build_zipapp
@@ -111,3 +112,128 @@ wheel-exclude = ["notes.txt"]
         archive.extractall(tmp_path / "unpacked", filter="data")
     rebuilt = Builder(tmp_path / "unpacked" / "example_tools-1.2.0")
     assert first_wheel.sha256 == rebuilt.execute(rebuilt.plan("wheel")).sha256
+
+
+def test_editable_wheel_preserves_prepared_metadata(tmp_path):
+    package = tmp_path / "src" / "demo"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("temporary = True\n")
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "demo"\nversion = "1"\n')
+    builder = Builder(tmp_path)
+    metadata = tmp_path / "metadata"
+    dist_info = metadata / builder.prepare_metadata(builder.plan("editable"), metadata)
+    (dist_info / "frontend.txt").write_text("additional data")
+    args = {"metadata_directory": dist_info}
+    artifact = builder.execute(builder.plan("editable"), **args)
+    with zipfile.ZipFile(artifact.path) as wheel:
+        assert "demo/__init__.py" not in wheel.namelist()
+        assert ascii(str(package.parent)).encode() in wheel.read("demo.pth")
+        assert wheel.read(f"{dist_info.name}/METADATA") == (dist_info / "METADATA").read_bytes()
+        assert wheel.read(f"{dist_info.name}/frontend.txt") == b"additional data"
+
+
+@pytest.mark.parametrize(
+    ("name", "settings", "files", "expected"),
+    [
+        ("thing-stubs", "", ("thing-stubs/__init__.pyi",), ("thing-stubs/__init__.pyi",)),
+        (
+            "shared-plugins",
+            'module-name = "shared"\nnamespace = true',
+            ("shared/one/__init__.py", "shared/two/__init__.py"),
+            ("shared/one/__init__.py", "shared/two/__init__.py"),
+        ),
+        (
+            "shared-tools",
+            'module-name = ["shared.tools", "tools"]\nmodule-root = ""',
+            ("shared/tools/__init__.py", "tools/__init__.py"),
+            ("shared/tools/__init__.py", "tools/__init__.py"),
+        ),
+    ],
+)
+def test_namespaces_and_stub_layouts(tmp_path, name, settings, files, expected):
+    root = tmp_path if 'module-root = ""' in settings else tmp_path / "src"
+    for filename in files:
+        source = root / filename
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.touch()
+    (tmp_path / "pyproject.toml").write_text(
+        f'[project]\nname = "{name}"\nversion = "1"\n[tool.uv.build-backend]\n{settings}\n'
+    )
+    assert tuple(entry.archive_path for entry in Builder(tmp_path).plan("wheel").files) == expected
+
+
+def test_source_inclusion_exclusion_and_wheel_data(tmp_path):
+    (tmp_path / "pyproject.toml").write_text(
+        """[project]
+name = "example"
+version = "1"
+
+[tool.uv.build-backend]
+source-include = ["docs/**"]
+source-exclude = ["/docs/private/**"]
+wheel-exclude = ["notes.txt"]
+default-excludes = false
+data = { scripts = "bin" }
+"""
+    )
+    for name in (
+        "src/example/__init__.py",
+        "src/example/notes.txt",
+        "src/example/preserved.pyc",
+        "docs/guide.md",
+        "docs/private/guide.md",
+        "docs/nested/guide.md",
+        "bin/example",
+    ):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    builder = Builder(tmp_path)
+    assert {f.archive_path for f in builder.plan("wheel").files} == {
+        "example/__init__.py",
+        "example/preserved.pyc",
+        "example-1.data/scripts/example",
+    }
+    assert {f.archive_path for f in builder.plan("sdist").files} == {
+        "pyproject.toml",
+        "src/example/__init__.py",
+        "src/example/preserved.pyc",
+        "src/example/notes.txt",
+        "docs/guide.md",
+        "docs/nested/guide.md",
+        "bin/example",
+    }
+
+
+def test_metadata_normalizes_version_and_preserves_static_fields(tmp_path):
+    (tmp_path / "example").mkdir()
+    (tmp_path / "example" / "__init__.py").touch()
+    (tmp_path / "pyproject.toml").write_text(
+        """[project]
+name = "example"
+version = "v01.2-RC01+Local_04"
+authors = [{name = "Example Name", email = "example@example.com"}]
+maintainers = [{name = "Release Team"}]
+keywords = ["test", "code"]
+urls = {Source = "https://example.com/source"}
+import-names = ["example"]
+license = {text = "First line\\nSecond line"}
+
+[project.optional-dependencies]
+build = ["demo @ https://example.com/a;b.whl ; python_version >= '3.12'"]
+"""
+    )
+    builder = Builder(tmp_path)
+    artifact = builder.execute(builder.plan("wheel"))
+    stem = "example-1.2rc1+local.4"
+    assert artifact.path.name == f"{stem}-py3-none-any.whl"
+    with zipfile.ZipFile(artifact.path) as wheel:
+        metadata = BytesParser().parsebytes(wheel.read(f"{stem}.dist-info/METADATA"))
+    assert metadata["Author-email"] == "Example Name <example@example.com>"
+    assert metadata["Maintainer"] == "Release Team"
+    assert metadata["Keywords"] == "test,code"
+    assert metadata["Import-Name"] == "example"
+    assert metadata["Version"] == "1.2rc1+local.4"
+    assert metadata["Requires-Dist"] == (
+        "demo @ https://example.com/a;b.whl ; (python_version >= '3.12') and extra == 'build'"
+    )

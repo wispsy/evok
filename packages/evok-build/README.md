@@ -2,6 +2,7 @@
 
 Evok Build is a Python build backend with an importable build plan. It creates
 pure-Python wheels and source distributions through standard PEP 517 frontends.
+PEP 660 editable installs keep imports attached to the source tree.
 
 ```toml
 [build-system]
@@ -22,8 +23,12 @@ print(artifact.path, artifact.sha256)
 
 The first backend supports static project metadata, package discovery, package
 data, console and GUI scripts, and reproducible archive metadata. Use
-`[tool.evok-build]` to set `module-root`, `module-name`, `source-include`,
-`source-exclude`, or `wheel-exclude`. Module names can be dotted and multiple
-roots can be listed. Existing `[tool.uv.build-backend]` settings for these
-options also work. Editable installations, broad namespace discovery, and the
-remaining backend compatibility cases are tracked separately.
+`[tool.evok-build]` to configure module roots and names, namespace packages,
+type stubs, source and wheel file selection, and wheel data directories.
+Existing `[tool.uv.build-backend]` settings for these options also work.
+
+The installed-artifact qualification builds the same fixture with Evok Build
+and `uv_build`. It compares wheel payloads and selected metadata, checks the
+source-distribution manifest, and runs the installed console entry point after
+both regular and editable installs. Editable installs expose the configured
+module root, so changes to package metadata still require reinstalling.

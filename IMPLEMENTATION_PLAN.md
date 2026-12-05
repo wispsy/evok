@@ -107,11 +107,11 @@ Update the tap through a protected PR after actual PyPI verification.
 
 ## Programmable build and application targets
 
-The standalone `evok-build` backend handles an initial pure-Python package
-profile. Extend the compatibility fixtures against `uv_build` before
-self-hosting or switching Wispsy projects. Cover editable installs, namespace
-and stub layouts, the remaining data and file selection settings, and metadata
-compatibility. Qualify Evok's frontend and environment workflows separately.
+The standalone `evok-build` backend now covers PEP 660 editable installs,
+namespace and stub layouts, data directories, and static metadata. Its installed
+qualification compares a representative package through both `evok-build` and
+`uv_build`. Qualify self-hosting and each Wispsy migration separately, including
+the frontend and environment workflows.
 
 Clownfish is the first native application pilot. Its arm64 macOS build compiled
 with Python 3.14, Nuitka 4.4, and Clang. The relocated bundle passed Clownfish's
