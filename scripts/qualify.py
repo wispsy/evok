@@ -1,5 +1,6 @@
 """Qualify the exact installed wheel and sdist outside the checkout."""
 
+import argparse
 import hashlib
 import json
 import os
@@ -18,7 +19,17 @@ def run(command, cwd):
 
 
 def main():
-    directory = Path(sys.argv[1]).resolve()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", type=Path)
+    parser.add_argument("--backend-directory", type=Path)
+    args = parser.parse_args()
+    directory = args.directory.resolve()
+    backend = []
+    if args.backend_directory:
+        wheels = list(args.backend_directory.resolve().glob("evok_build-*.whl"))
+        if len(wheels) != 1:
+            raise ValueError("Select exactly one local evok-build wheel")
+        backend = [str(wheels[0])]
     artifacts = sorted([*directory.glob("*.whl"), *directory.glob("*.tar.gz")])
     if len(artifacts) != 2:
         raise ValueError("Select one wheel and one sdist")
@@ -45,6 +56,7 @@ def main():
                     "--python",
                     str(python),
                     str(artifact),
+                    *backend,
                     *project["dependency-groups"]["dev"],
                 ],
                 outside,

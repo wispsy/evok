@@ -19,11 +19,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory")
     parser.add_argument("--tag", required=True)
+    parser.add_argument("--distribution", choices=("evok", "evok-build"), default="evok")
     parser.add_argument("--output", default="release-artifacts.json")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
-    project = tomllib.loads((root / "pyproject.toml").read_text())["project"]
-    if args.tag != "v" + project["version"]:
+    project_dir = root if args.distribution == "evok" else root / "packages" / "evok-build"
+    project = tomllib.loads((project_dir / "pyproject.toml").read_text())["project"]
+    tag_prefix = "v" if args.distribution == "evok" else "evok-build-v"
+    if args.tag != tag_prefix + project["version"]:
         raise ValueError("Release tag does not match package metadata")
     folder = Path(args.directory)
     wheels = sorted(folder.glob("*.whl"))

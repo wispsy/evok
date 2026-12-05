@@ -104,3 +104,27 @@ entry points on Python 3.12-3.14. Add immutable tag/metadata/license/hash gates
 before Trusted Publishing. Preserve the historical Homebrew formula; a new
 version must use its own verified archive digest, never the 0.1.0 fallback.
 Update the tap through a protected PR after actual PyPI verification.
+
+## Programmable build and application targets
+
+The standalone `evok-build` backend handles an initial pure-Python package
+profile. Extend the compatibility fixtures against `uv_build` before
+self-hosting or switching Wispsy projects. Cover editable installs, namespace
+and stub layouts, the remaining data and file selection settings, and metadata
+compatibility. Qualify Evok's frontend and environment workflows separately.
+
+Clownfish is the first native application pilot. Its arm64 macOS build compiled
+with Python 3.14, Nuitka 4.4, and Clang. The relocated bundle passed Clownfish's
+Tk initialization and headless PTY smoke checks, with the Tcl/Tk data and
+application icon present. The trial used an executable basename distinct from
+the Python resource directory on a case-insensitive filesystem. Its entry
+point resolved the bundled executable for Clownfish's PTY trampoline, and
+Nuitka's self-execution guard was disabled for that invocation. Preserve the
+existing bundle identifier and qualify signed distribution on a clean host
+when promoting the pilot to an Evok build target.
+
+For import intelligence, use Astree's standard-library Python adapter and
+Echidnae's Python-to-JavaScript compiler module graph as references. A
+first-party JavaScript parser for Astree is a separate concern from Python
+project inspection. Parsethon's tokenizer and source maps are useful
+references for transformed sources and diagnostics.

@@ -31,8 +31,8 @@ requires-python = ">=3.12"
 dependencies = []
 
 [build-system]
-requires = ["evok>=0.1.0"]
-build-backend = "evok.builder"
+requires = ["uv_build>=0.13.6,<0.14.0"]
+build-backend = "uv_build"
 """,
         encoding="utf-8",
     )
@@ -65,22 +65,34 @@ build-backend = "evok.builder"
 
 def cmd_build(args: argparse.Namespace) -> int:
     """Build wheel, sdist, and optional zipapp."""
-    from evok.builder import build_sdist, build_wheel, build_zipapp
+    from evok_build import Builder
+
+    from evok.builder import build_zipapp
 
     project_dir = Path(args.path or ".").resolve()
     dist_dir = Path(args.dist or (project_dir / "dist")).resolve()
+    builder = Builder(project_dir)
 
-    wheel_path = build_wheel(project_dir, dist_dir)
-    print(f"Built wheel: {wheel_path.name} -> {wheel_path}")
-
-    sdist_path = build_sdist(project_dir, dist_dir)
-    print(f"Built sdist: {sdist_path.name} -> {sdist_path}")
+    for target in ("wheel", "sdist"):
+        plan = builder.plan(target)
+        if args.dry_run:
+            print(f"Would build {target}: {dist_dir / plan.filename}")
+            for entry in plan.files:
+                print(f"  {entry.archive_path} <- {entry.path.as_posix()} ({entry.reason})")
+            for name in plan.generated:
+                print(f"  {name} (generated)")
+        else:
+            artifact = builder.execute(plan, dist_dir)
+            print(f"Built {target}: {artifact.path.name} -> {artifact.path}")
 
     if args.zipapp:
         src_dir = project_dir / "src" if (project_dir / "src").is_dir() else project_dir
         zipapp_path = dist_dir / f"{project_dir.name}.pyz"
-        build_zipapp(src_dir, zipapp_path)
-        print(f"Built standalone zipapp: {zipapp_path.name} -> {zipapp_path}")
+        if args.dry_run:
+            print(f"Would build zipapp: {zipapp_path} from {src_dir}")
+        else:
+            build_zipapp(src_dir, zipapp_path)
+            print(f"Built standalone zipapp: {zipapp_path.name} -> {zipapp_path}")
 
     return 0
 
@@ -248,6 +260,7 @@ def main(argv: list[str] | None = None) -> int:
     p_build = subparsers.add_parser("build", help="Build wheel and sdist")
     p_build.add_argument("path", nargs="?", default=".", help="Project directory")
     p_build.add_argument("--dist", help="Output directory")
+    p_build.add_argument("--dry-run", action="store_true", help="Show the planned build files")
     p_build.add_argument("--zipapp", action="store_true", help="Also generate executable .pyz zipapp")
 
     # scan

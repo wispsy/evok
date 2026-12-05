@@ -9,9 +9,10 @@ from __future__ import annotations
 import ast
 import os
 import sys
-import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from evok.project import Project
 
 # Known mapping of top-level import name to canonical PyPI package name
 KNOWN_IMPORT_MAP: dict[str, str] = {
@@ -193,16 +194,13 @@ def scan_project(root_dir: Path | str) -> ScanResult:
     pyproject_file = root / "pyproject.toml"
     if pyproject_file.exists():
         try:
-            with open(pyproject_file, "rb") as f:
-                data = tomllib.load(f)
-            deps = data.get("project", {}).get("dependencies", [])
-            for dep in deps:
+            for dep in Project.load(root).metadata.dependencies:
                 # Strip version specifiers like '>=1.0.0', '==2.0'
                 name = dep.split(";")[0].split(">")[0].split("<")[0].split("=")[0].split("~")[0]
                 name = name.strip()
                 if name:
                     declared.add(normalize_package_name(name))
-        except (OSError, tomllib.TOMLDecodeError):
+        except (OSError, TypeError, ValueError):
             pass
 
     missing = inferred_packages - declared

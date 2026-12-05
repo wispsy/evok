@@ -1,6 +1,6 @@
 # Evok Architecture & Systems Design
 
-Evok (`ev`) is a pure-Python, zero-dependency package manager, dependency resolver, builder, and runtime virtualization system. It demonstrates that a clean-slate Python implementation leveraging modern OS primitives and standard library capabilities can reach ~80% of `uv`'s speed while delivering native capabilities that compiled binaries cannot provide.
+Evok (`ev`) is a pure-Python package manager, dependency resolver, builder, and runtime virtualization system. Its first-party build backend and project model also ship as the standalone, standard-library-only `evok-build` distribution.
 
 ---
 
