@@ -1,9 +1,13 @@
 """Exercise each installed evok-build artifact through a standard build frontend."""
 
 import os
+import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
+import zipfile
+from email.parser import BytesParser
 from pathlib import Path
 
 from qualify import run
@@ -15,10 +19,63 @@ build-backend = "evok_build.backend"
 [project]
 name = "build-fixture"
 version = "1.0"
+description = "Fixture exercising standard package metadata"
+authors = [{name = "Build Team", email = "team@example.com"}]
+keywords = ["fixture", "packaging"]
 
 [project.scripts]
 build-fixture = "build_fixture:main"
+
+[tool.uv.build-backend]
+source-include = ["docs/**"]
+wheel-exclude = ["notes.txt"]
+data = { data = "assets" }
 """
+
+
+def compare_reference(project: Path, output: Path, outside: Path) -> None:
+    """Compare package payloads against the uv_build reference on the same inputs."""
+    reference = outside / "reference"
+    shutil.copytree(project, reference)
+    pyproject = reference / "pyproject.toml"
+    pyproject.write_text(
+        FIXTURE.replace('"evok-build>=0.1.0,<0.2.0"', '"uv_build>=0.13.6,<0.14.0"').replace(
+            '"evok_build.backend"', '"uv_build"'
+        ),
+        encoding="utf-8",
+    )
+    reference_output = outside / "reference-dist"
+    run(["uv", "build", "--out-dir", str(reference_output)], reference)
+    suffix = "build_fixture-1.0-py3-none-any.whl"
+    with (
+        zipfile.ZipFile(output / suffix) as candidate,
+        zipfile.ZipFile(reference_output / suffix) as baseline,
+    ):
+        payloads = []
+        for archive in (candidate, baseline):
+            payloads.append(
+                {
+                    name: archive.read(name)
+                    for name in archive.namelist()
+                    if not name.endswith("/") and ".dist-info/" not in name
+                }
+            )
+        assert payloads[0] == payloads[1]
+        prefix = "build_fixture-1.0.dist-info/"
+        parser = BytesParser()
+        left, right = (
+            parser.parsebytes(archive.read(prefix + "METADATA"))
+            for archive in (candidate, baseline)
+        )
+        for field in ("Name", "Version", "Summary", "Author-email", "Keywords"):
+            assert str(left[field]).replace(", ", ",") == str(right[field]).replace(", ", ",")
+
+    sources = []
+    for folder in (output, reference_output):
+        with tarfile.open(folder / "build_fixture-1.0.tar.gz") as source:
+            names = {entry.name.split("/", 1)[1] for entry in source if entry.isfile()}
+            sources.append(names - {"pyproject.toml.orig"})
+    assert sources[0] == sources[1]
 
 
 def main():
@@ -57,6 +114,11 @@ def main():
                 encoding="utf-8",
             )
             (package / "data.txt").write_text("fixture installed", encoding="utf-8")
+            (package / "notes.txt").touch()
+            for relative in ("docs/guide.md", "assets/fixture-data.txt"):
+                path = project / relative
+                path.parent.mkdir()
+                path.write_text("fixture data", encoding="utf-8")
             output = outside / "dist"
             run(
                 [
@@ -70,6 +132,8 @@ def main():
                 ],
                 project,
             )
+            if artifact == wheels[0]:
+                compare_reference(project, output, outside)
             wheel = output / "build_fixture-1.0-py3-none-any.whl"
             run(["uv", "pip", "install", "--python", str(python), str(wheel)], outside)
             command = scripts / ("build-fixture.exe" if os.name == "nt" else "build-fixture")
@@ -77,6 +141,26 @@ def main():
                 [str(command)], cwd=outside, check=True, capture_output=True, text=True, timeout=15
             )
             assert result.stdout.strip() == "fixture installed"
+            run(
+                [
+                    "uv",
+                    "pip",
+                    "install",
+                    "--reinstall",
+                    "--no-deps",
+                    "--no-build-isolation",
+                    "--python",
+                    str(python),
+                    "--editable",
+                    str(project),
+                ],
+                outside,
+            )
+            (package / "data.txt").write_text("editable source", encoding="utf-8")
+            result = subprocess.run(
+                [str(command)], cwd=outside, check=True, capture_output=True, text=True, timeout=15
+            )
+            assert result.stdout.strip() == "editable source"
         print(f"Qualified {artifact.name}")
 
 
