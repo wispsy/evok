@@ -71,6 +71,24 @@ def cmd_build(args: argparse.Namespace) -> int:
 
     project_dir = Path(args.path or ".").resolve()
     dist_dir = Path(args.dist or (project_dir / "dist")).resolve()
+    if args.target == "macos-app":
+        import subprocess
+
+        from evok_build.macos import build_macos_app, plan_macos_app
+
+        try:
+            if args.zipapp:
+                raise ValueError("--zipapp applies to the default distribution build")
+            plan = plan_macos_app(project_dir)
+            if args.dry_run:
+                print(f"Would compile {plan.entry_point} into {dist_dir / plan.filename}")
+            else:
+                print(f"Built macOS app: {build_macos_app(plan, dist_dir)}")
+        except (OSError, TypeError, ValueError, subprocess.SubprocessError) as error:
+            print(f"Error: {error}", file=sys.stderr)
+            return 1
+        return 0
+
     builder = Builder(project_dir)
 
     for target in ("wheel", "sdist"):
@@ -260,6 +278,7 @@ def main(argv: list[str] | None = None) -> int:
     p_build = subparsers.add_parser("build", help="Build wheel and sdist")
     p_build.add_argument("path", nargs="?", default=".", help="Project directory")
     p_build.add_argument("--dist", help="Output directory")
+    p_build.add_argument("--target", choices=("macos-app",), help="Build an application target")
     p_build.add_argument("--dry-run", action="store_true", help="Show the planned build files")
     p_build.add_argument("--zipapp", action="store_true", help="Also generate executable .pyz zipapp")
 

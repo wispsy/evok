@@ -32,3 +32,8 @@ and `uv_build`. It compares wheel payloads and selected metadata, checks the
 source-distribution manifest, and runs the installed console entry point after
 both regular and editable installs. Editable installs expose the configured
 module root, so changes to package metadata still require reinstalling.
+
+The opt-in `evok_build.macos` API plans and builds an arm64 macOS application
+using Nuitka supplied by the application's build environment. See the
+[Evok CLI guide](../../docs/cli.md#compile-a-macos-app) for target settings and
+the Clownfish qualification command.

@@ -76,3 +76,24 @@ def test_build_dry_run_shows_files_without_creating_output(tmp_path, capsys):
     assert str(output / "preview.pyz") in preview
     assert not output.exists()
     assert not (project / "dist").exists()
+
+
+def test_macos_app_dry_run_validates_bundle_inputs_without_running_a_compiler(tmp_path, capsys):
+    config = tmp_path / "pyproject.toml"
+    project = """[project]
+name = "clownfish"
+version = "1.0"
+
+[tool.evok-build.macos-app]
+entry-point = "clownfish:main"
+bundle-name = "Clownfish"
+bundle-id = "tech.wispsy.clownfish"
+"""
+    config.write_text(project)
+    args = ["build", str(tmp_path), "--target", "macos-app", "--dry-run"]
+    assert main(args) == 0
+    assert "Clownfish.app" in capsys.readouterr().out
+    assert not (tmp_path / "dist").exists()
+    config.write_text(project + 'executable-name = "Clownfish"\n')
+    assert main(args) == 1
+    assert "distinct" in capsys.readouterr().err
