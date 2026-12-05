@@ -1,5 +1,9 @@
+import tarfile
 import zipfile
+from email.parser import BytesParser
 from pathlib import Path
+
+from evok_build import Builder
 
 from evok.builder import build_sdist, build_wheel, build_zipapp
 
@@ -50,3 +54,60 @@ def test_build_zipapp(tmp_path: Path) -> None:
     build_zipapp(src_dir, out_pyz, main_entrypoint="__main__:None")
     assert out_pyz.exists()
     assert out_pyz.stat().st_size > 0
+
+
+def test_build_plan_round_trips_resources_entry_points_and_sdist(tmp_path):
+    project = tmp_path / "project"
+    package = project / "lib" / "example" / "tools"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("def main(): return 0\n")
+    (package / "data.txt").write_text("example")
+    (package / "notes.txt").write_text("sdist only")
+    (project / "LICENSE").write_text("Example license")
+    (project / "README.md").write_text("# Example\n")
+    (project / "pyproject.toml").write_text(
+        """[project]
+name = "example-tools"
+version = "1.2.0"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+
+[project.optional-dependencies]
+Shell_Test = ["example-dep; python_version > '3.12'"]
+
+[project.scripts]
+example = "example.tools:main"
+
+[tool.uv.build-backend]
+module-root = "lib"
+module-name = "example.tools"
+wheel-exclude = ["notes.txt"]
+"""
+    )
+    builder = Builder(project)
+    wheel_plan = builder.plan("wheel")
+    assert "example/tools/data.txt" in {entry.archive_path for entry in wheel_plan.files}
+    assert not (project / "dist").exists()
+    first_wheel = builder.execute(wheel_plan, tmp_path / "first")
+    assert first_wheel.sha256 == builder.execute(wheel_plan, tmp_path / "repeat").sha256
+    with zipfile.ZipFile(first_wheel.path) as wheel:
+        dist_info = "example_tools-1.2.0.dist-info"
+        assert wheel.read("example/tools/data.txt") == b"example"
+        assert "example/tools/notes.txt" not in wheel.namelist()
+        assert wheel.read(f"{dist_info}/entry_points.txt") == (
+            b"[console_scripts]\nexample = example.tools:main\n"
+        )
+        metadata = BytesParser().parsebytes(wheel.read(f"{dist_info}/METADATA"))
+        assert metadata["Provides-Extra"] == "shell-test"
+        assert metadata["Requires-Dist"] == (
+            "example-dep; (python_version > '3.12') and extra == 'shell-test'"
+        )
+    source = builder.plan("sdist")
+    sdist = builder.execute(source, tmp_path / "first")
+    assert sdist.sha256 == builder.execute(source, tmp_path / "repeat").sha256
+    with tarfile.open(sdist.path) as archive:
+        assert "example_tools-1.2.0/lib/example/tools/notes.txt" in archive.getnames()
+        archive.extractall(tmp_path / "unpacked", filter="data")
+    rebuilt = Builder(tmp_path / "unpacked" / "example_tools-1.2.0")
+    assert first_wheel.sha256 == rebuilt.execute(rebuilt.plan("wheel")).sha256

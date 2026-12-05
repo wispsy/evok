@@ -93,3 +93,27 @@ print("Inferred Packages:", result.inferred_packages)
 print("Missing Dependencies:", result.missing_dependencies)
 print("Unused Dependencies:", result.unused_dependencies)
 ```
+
+---
+
+## 6. Project inspection and build planning
+
+```python
+from evok import Project
+from evok_build import Builder
+
+project = Project.load(".")
+print(project.name, project.metadata.dependencies)
+builder = Builder(project)
+plan = builder.plan("wheel")
+for entry in plan.files:
+    print(entry.archive_path, entry.reason)
+artifact = builder.execute(plan)
+print(artifact.path, artifact.sha256)
+```
+
+`Project.load()` reads the declared metadata and build-system settings for any
+project with a `pyproject.toml`. A dynamic version is visible in
+`project.metadata.dynamic` until the project's backend supplies its value.
+Evok Build currently produces pure-Python wheel and sdist artifacts from
+static metadata.

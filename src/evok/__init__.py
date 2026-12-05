@@ -2,6 +2,7 @@
 
 from evok.environment import Environment
 from evok.pep440 import BitPackedVersion, SpecifierSet, VersionSpecifier
+from evok.project import Project
 from evok.resolver import InMemoryProvider, Requirement, ResolutionGraph, Resolver
 
 __version__ = "0.1.2"
@@ -10,6 +11,7 @@ __all__ = [
     "BitPackedVersion",
     "Environment",
     "InMemoryProvider",
+    "Project",
     "Requirement",
     "ResolutionGraph",
     "Resolver",

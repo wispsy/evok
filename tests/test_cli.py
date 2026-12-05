@@ -1,3 +1,4 @@
+import tomllib
 from pathlib import Path
 
 import evok
@@ -10,7 +11,9 @@ def test_cli_init_and_scan(tmp_path: Path) -> None:
     # Test ev init
     rc = main(["init", str(proj_dir), "--name", "cli-proj"])
     assert rc == 0
-    assert (proj_dir / "pyproject.toml").exists()
+    project = tomllib.loads((proj_dir / "pyproject.toml").read_text())
+    assert project["build-system"]["build-backend"] == "uv_build"
+    assert project["build-system"]["requires"] == ["uv_build>=0.13.6,<0.14.0"]
     assert (proj_dir / "src" / "cli_proj" / "__init__.py").exists()
 
     # Add code with unused and missing deps
@@ -58,3 +61,18 @@ def test_cli_build(tmp_path: Path) -> None:
 def test_cli_resolve() -> None:
     rc = main(["resolve", "requests>=2.0", "rich"])
     assert rc == 0
+
+
+def test_build_dry_run_shows_files_without_creating_output(tmp_path, capsys):
+    project = tmp_path / "preview"
+    assert main(["init", str(project)]) == 0
+    capsys.readouterr()
+    output = tmp_path / "custom"
+    assert main(["build", str(project), "--dist", str(output), "--dry-run", "--zipapp"]) == 0
+    preview = capsys.readouterr().out
+    assert str(output / "preview-0.1.0-py3-none-any.whl") in preview
+    assert "preview/__init__.py <- src/preview/__init__.py (package source or data)" in preview
+    assert "PKG-INFO (generated)" in preview
+    assert str(output / "preview.pyz") in preview
+    assert not output.exists()
+    assert not (project / "dist").exists()

@@ -2,6 +2,12 @@ version = 1
 revision = 5
 requires-python = ">=3.12"
 
+[manifest]
+members = [
+    "evok",
+    "evok-build",
+]
+
 [[package]]
 name = "colorama"
 version = "0.4.6"
@@ -126,6 +132,9 @@ wheels = [
 name = "evok"
 version = "0.1.2"
 source = { editable = "." }
+dependencies = [
+    { name = "evok-build" },
+]
 
 [package.dev-dependencies]
 dev = [
@@ -135,6 +144,7 @@ dev = [
 ]
 
 [package.metadata]
+requires-dist = [{ name = "evok-build", editable = "packages/evok-build" }]
 
 [package.metadata.requires-dev]
 dev = [
@@ -142,6 +152,11 @@ dev = [
     { name = "pytest-cov", specifier = ">=7.1.0" },
     { name = "ruff", specifier = ">=0.17.4" },
 ]
+
+[[package]]
+name = "evok-build"
+version = "0.1.0"
+source = { editable = "packages/evok-build" }
 
 [[package]]
 name = "iniconfig"

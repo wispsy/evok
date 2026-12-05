@@ -12,6 +12,8 @@ jobs:
     name: Build and qualify release artifacts
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      distribution: ${{ steps.selection.outputs.distribution }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -19,17 +21,35 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: git merge-base --is-ancestor HEAD origin/main
+      - id: selection
+        name: Select distribution from release tag
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          case "$RELEASE_TAG" in
+            evok-build-v*) distribution=evok-build ;;
+            v*) distribution=evok ;;
+            *) exit 1 ;;
+          esac
+          echo "distribution=$distribution" >> "$GITHUB_OUTPUT"
       - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9
         with:
           version: '0.13.9'
           python-version: '3.12'
-      - run: uv build --out-dir dist
+      - run: uv build --package "$DISTRIBUTION" --out-dir dist
+        env:
+          DISTRIBUTION: ${{ steps.selection.outputs.distribution }}
       - name: Validate selected release identity and payload
         env:
           RELEASE_TAG: ${{ github.event.release.tag_name }}
-        run: uv run --no-project python scripts/check_release.py dist --tag "$RELEASE_TAG"
-      - name: Qualify the artifacts selected for publication
+          DISTRIBUTION: ${{ steps.selection.outputs.distribution }}
+        run: uv run --no-project python scripts/check_release.py dist --tag "$RELEASE_TAG" --distribution "$DISTRIBUTION"
+      - name: Qualify Evok artifacts
+        if: steps.selection.outputs.distribution == 'evok'
         run: uv run --no-project python scripts/qualify.py dist
+      - name: Qualify Evok Build artifacts
+        if: steps.selection.outputs.distribution == 'evok-build'
+        run: uv run --no-project python scripts/qualify_build.py dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: release-distributions
@@ -43,10 +63,27 @@ jobs:
   publish:
     name: Publish qualified release
     needs: build
+    if: needs.build.outputs.distribution == 'evok'
     runs-on: ubuntu-latest
     environment:
       name: pypi
       url: https://pypi.org/p/evok
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: release-distributions
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
+  publish-build:
+    name: Publish qualified Evok Build release
+    needs: build
+    if: needs.build.outputs.distribution == 'evok-build'
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi-build
+      url: https://pypi.org/p/evok-build
     permissions:
       id-token: write
     steps:

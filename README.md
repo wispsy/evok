@@ -17,7 +17,7 @@ Evok demonstrates that a clean-slate Python implementation leveraging modern OS 
 - **Async Metadata & Range Tail-Reads**: Fetches package metadata from remote ZIP central directories using HTTP Range requests without downloading full wheels.
 - **Zero-Venv Virtualization**: Run code with in-process `sys.meta_path` hooks that load dependencies directly from the cache without creating a `.venv` directory on disk.
 - **AST Dependency Scanner**: Scans project source code to automatically detect third-party imports, flag missing packages, and prune unused/dead dependencies.
-- **Pure-Python Wheel & Sdist Builder**: Standards-compliant PEP 427 wheel generator, PEP 625 sdist packager, and single-file `.pyz` executable bundler.
+- **Programmable Builds**: Inspect a typed project, preview its distribution files with `ev build --dry-run`, or build pure-Python wheels and sdists with [Evok Build](packages/evok-build/README.md).
 
 ---
 
@@ -41,8 +41,9 @@ brew install evok
 
 #### Option 2: PyPI (`uv` / `pip`)
 
-Evok runs on Python 3.12+ with zero external runtime dependencies. Version 0.1.2
-keeps both CLI version flags and `info` consistent with the installed package. [Release qualification](docs/releasing.md)
+Evok runs on Python 3.12+. Evok and its first-party `evok-build` backend use the
+standard library at runtime. Version 0.1.2 keeps both CLI version flags and
+`info` consistent with the installed package. [Release qualification](docs/releasing.md)
 records the selected artifact checks.
 
 

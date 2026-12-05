@@ -17,12 +17,25 @@ ev init
 ev init my-project --name my-project
 ```
 
+Projects created by Evok 0.1.x may contain `build-backend = "evok.builder"`.
+To build those projects with a standard frontend, use this build-system table.
+
+```toml
+[build-system]
+requires = ["uv_build>=0.13.6,<0.14.0"]
+build-backend = "uv_build"
+```
+
 ### `ev build [directory]`
+
 Build standard PEP 427 pure-Python wheels (`.whl`), PEP 625 source distributions (`.tar.gz`), and standalone `.pyz` executables.
 
 ```bash
 # Build wheel and sdist into dist/
 ev build
+
+# Preview distribution files and their inclusion reasons without writing artifacts
+ev build --dry-run
 
 # Also generate single-file standalone zipapp (.pyz)
 ev build --zipapp
