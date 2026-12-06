@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import platform
 import shutil
@@ -16,6 +18,8 @@ from evok.index import PyPIProvider, WheelCandidate, WheelFile
 from evok.metadata import PyPISimpleClient
 from evok.pep440 import SpecifierSet
 from evok.project import Project
+from evok.project_env import ProjectEnvironments
+from evok.project_files import project_mutex
 from evok.resolver import Resolver
 
 
@@ -31,6 +35,20 @@ class InstallPlan:
     @property
     def environment(self) -> Path:
         return self.project_root / ".evok" / "venv"
+
+    @property
+    def identity(self) -> str:
+        """Identify the environment inputs independently of transient download URLs."""
+        python = self.python.resolve()
+        inputs = {
+            "layout": 1,
+            "project": str(self.project_root.resolve()),
+            "python": [str(python), sys.version, python.stat().st_mtime_ns],
+            "wheels": sorted(
+                (wheel.filename, wheel.sha256, wheel.metadata_sha256 or "") for wheel in self.wheels
+            ),
+        }
+        return hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
 
 
 def plan_install(
@@ -57,15 +75,23 @@ def plan_install(
 
 
 def execute_install(plan: InstallPlan) -> Path:
-    """Verify the planned wheels, install offline, and activate the completed environment."""
+    """Reuse a completed environment or install the verified wheels offline."""
+    store = ProjectEnvironments(plan.project_root)
+    with project_mutex(store.root):
+        _provision(plan, store)
+    return plan.environment
+
+
+def _provision(plan: InstallPlan, store: ProjectEnvironments) -> Path:
     if plan.python != Path(sys.executable):
         raise ValueError("Use the interpreter that created this install plan")
-    state = plan.environment.parent
-    if state.is_symlink():
-        raise ValueError(f"Expected a project directory at {state}")
-    if plan.environment.exists() and not plan.environment.is_symlink():
-        raise ValueError(f"An unmanaged environment already exists at {plan.environment}")
+    store.active()
+    identity = plan.identity
+    for environment in store.installed():
+        if environment.identity == identity:
+            return store._activate(environment.path)
 
+    state = store.state
     client = PyPISimpleClient(plan.index_url)
     with tempfile.TemporaryDirectory(prefix="evok-wheels-") as directory:
         downloads = []
@@ -83,10 +109,7 @@ def execute_install(plan: InstallPlan) -> Path:
                 ignore.write("*\n")
         except FileExistsError:
             pass
-        # Console script shebangs embed the real environment path. Switch a symlink
-        # once installation is complete so neither activation nor retry moves the venv.
         environment = Path(tempfile.mkdtemp(prefix="env-", dir=state))
-        activated = False
         try:
             venv.EnvBuilder(with_pip=bool(downloads), symlinks=True).create(environment)
             if downloads:
@@ -110,11 +133,7 @@ def execute_install(plan: InstallPlan) -> Path:
                     check=True,
                     stdout=subprocess.DEVNULL,
                 )
-            activation = environment / ".activate-venv"
-            activation.symlink_to(environment.name, target_is_directory=True)
-            activation.replace(plan.environment)
-            activated = True
+            return store._complete(environment, identity)
         finally:
-            if not activated:
+            if not store.link.is_symlink() or store.link.readlink() != Path(environment.name):
                 shutil.rmtree(environment)
-    return plan.environment

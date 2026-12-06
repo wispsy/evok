@@ -91,11 +91,27 @@ AST Scan Results for: /path/to/project
 ```
 
 ### `ev prune [directory]`
-Automatically prune declared dependencies that are not imported anywhere in your source code.
+Report declared dependencies with no observed static import. Review plugin entry
+points, subprocess use and dynamic imports before removing a declaration.
 
 ```bash
 ev prune
 ```
+
+### `ev add <requirements...>` and `ev remove <packages...>`
+
+Edit the static `[project].dependencies` array. Use `--project` to select a
+directory and `--dry-run` to see the TOML diff. Adding a different requirement
+for an already declared package requires an explicit removal first. Removal
+matches normalized package names, including their conditional declarations.
+
+```bash
+ev add 'rich>=13' --dry-run
+ev add 'rich>=13'
+ev remove rich --dry-run
+```
+
+These commands edit declarations. Environment changes use the install or sync workflow.
 
 ### `ev resolve <requirements...>`
 Resolve requirements and their transitive dependencies against PyPI and print the selected versions.
@@ -127,17 +143,60 @@ ev install
 
 Evok verifies each wheel, then uses the interpreter's bundled pip to install
 the exact files offline. The selected environment becomes active only after
-installation succeeds. Each successful install creates a fresh environment
-under `.evok`, retaining previous environments for running processes and shells.
-The command installs project dependencies from the index. Development groups,
-building or installing the project itself, and lockfile-based sync require
-their own workflows.
+installation succeeds. An identical plan reuses a completed environment.
+Changed interpreter or wheel inputs create a separate environment under `.evok`.
+The command resolves project dependencies from the index, writes `evok.lock`,
+and provisions the environment. If provisioning fails, the lock retains the
+desired selection and the last completed environment stays active. Use `ev sync`
+to retry or to replay an existing lock without resolving again.
 
-### `ev run <script.py>`
-Execute a Python script inside an in-process ephemeral zero-venv environment.
+### `ev lock [directory]` and `ev sync [directory]`
+
+`ev lock` resolves and writes `evok.lock` with the selected wheel URLs, wheel
+hashes, and metadata hashes. `--dry-run` prints the lock without writing it.
+`ev sync` uses the exact artifacts in the lock and does not query package index
+listings. `ev sync --dry-run` works offline. A sync that needs to download
+locked files still uses their recorded artifact URLs.
 
 ```bash
-ev run main.py
+ev lock
+ev sync --dry-run
+ev sync
+```
+
+The lock records one interpreter and platform marker context. Regenerate it
+after changing project requirements or switching to a different target.
+
+### `ev env`
+
+`list` shows completed environments, and `inspect [name]` shows an environment's
+identity and path. `activate <name>` selects a completed environment, and
+`rollback` selects the previous one.
+
+```bash
+ev env list
+ev env inspect
+ev env rollback
+ev env gc --dry-run
+ev env gc --apply
+```
+
+Garbage collection previews removals by default. It keeps the active and previous
+environments, environments held by an Evok process lease, and environments
+newer than seven days. Use `--older-than-days` to adjust the cutoff. Close
+shells or processes using an inactive environment directly before removing it.
+
+### `ev run <script.py> [args...]`
+
+Run a script using the closest project above its location. Evok requires a fresh
+`evok.lock`, provisions the selected environment if needed, and launches the
+script with that interpreter. `ev lock` prepares a lock, and `ev install`
+resolves, locks and provisions in one command. The script receives its arguments
+and its exit status is forwarded. Standalone scripts keep in-process execution.
+
+```bash
+ev lock
+ev run main.py --flag value
 ```
 
 ### `ev info`

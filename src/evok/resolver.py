@@ -14,6 +14,13 @@ def canonical_name(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
+def dependency_name(declaration: str) -> str | None:
+    """Extract a normalized name from a declaration, including extras and references."""
+    pattern = r"\s*([a-zA-Z0-9](?:[a-zA-Z0-9_.-]*[a-zA-Z0-9])?)(?=\s|$|[\[(@;<>!=~])"
+    match = re.match(pattern, declaration)
+    return canonical_name(match[1]) if match else None
+
+
 @dataclass(frozen=True)
 class Requirement:
     """Dependency requirement (e.g. 'requests>=2.28.0,<3.0.0; python_version>=\"3.10\"')."""

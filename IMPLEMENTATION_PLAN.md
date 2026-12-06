@@ -146,5 +146,20 @@ interpreter-compatible universal wheels. `ev install` plans static base
 dependencies for the current interpreter and switches a project-local
 environment into place after the checked artifacts install successfully.
 Evok builds with the published `evok-build` backend, which keeps its independent
-bootstrap. The next package-management milestone covers lockfile-based sync
-and `ev run` dependency provisioning.
+bootstrap.
+
+## Evok 0.3 reproducible project lifecycle
+
+- [EDIT-01](https://github.com/wispsy/evok/issues/32) makes `ev add` and `ev remove`
+  explicit TOML edits with previews. `ev prune` reports static evidence.
+- [LOCK-01](https://github.com/wispsy/evok/issues/31) locks exact wheels to the
+  current marker context and supplies a sync plan without another resolution.
+- [ENV-01](https://github.com/wispsy/evok/issues/33) qualifies environment reuse,
+  activation, rollback, and garbage collection with process leases.
+- [RUN-01](https://github.com/wispsy/evok/issues/34) runs project scripts in a
+  child interpreter provisioned from the lock.
+- [REL-16](https://github.com/wispsy/evok/issues/30) tracks local and installed
+  artifact qualification and final integration.
+
+The next milestone covers native wheel installation, content-addressed
+artifact caching, and platform wheel compatibility.

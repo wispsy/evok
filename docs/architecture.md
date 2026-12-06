@@ -12,11 +12,13 @@ considers a candidate, it reads and verifies the advertised core metadata
 sidecar. If the index supplies no sidecar SHA256, Evok verifies the entire
 wheel and reads its metadata. Requirement markers use the current interpreter.
 
-`ev install` resolves the project's declared base dependencies and records
-the selected wheel URLs and hashes in an `InstallPlan`. Execution verifies
+`ev install` resolves the project's declared base dependencies and writes the
+selected wheel URLs and hashes to `evok.lock`. `ev sync` builds an `InstallPlan`
+from that selection without querying index listings. Execution verifies
 the downloaded wheels and their metadata against the plan, then passes the
 local files to the interpreter's bundled pip with dependency resolution and
 index access disabled. A symlink at `.evok/venv` points to the active completed
+environment. Matching interpreter and artifact inputs reuse an existing
 environment. An installation failure leaves a previous environment usable.
 
 The lower-level metadata API also exposes ZIP range reads. The unpacked wheel
@@ -34,8 +36,10 @@ in the unpacked cache. The finder and modules loaded by it during the scope
 are removed on exit. `sys.meta_path` and `sys.modules` are shared by code in the
 same interpreter.
 
-`ev run` uses this import mechanism. Use `.evok/venv/bin/python` to run with
-dependencies provisioned by `ev install`.
+`ev run` uses this import mechanism for standalone scripts. Project scripts
+run in a child interpreter provisioned from `evok.lock`. A process lease keeps
+that exact environment available while the script runs, including when another
+operation changes the active symlink.
 
 ```python
 from evok import Environment

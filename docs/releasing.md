@@ -1,13 +1,13 @@
 # Releasing Evok
 
-Evok 0.2.0 introduces real index resolution and isolated installation for
-supported universal Python wheels. Evok's wheel, source distribution, and
-editable installation use the published `evok-build==0.1.0` backend. New
-projects generated with `ev init` use Evok Build too.
+Evok 0.3.0 covers static dependency editing, single-target locks, exact sync,
+reusable project environments, and project-aware script execution. Evok's
+wheel, source distribution, and editable installation use the published
+`evok-build==0.1.0` backend.
 
 ```sh
 uv build --no-sources --package evok --out-dir dist
-uv run --no-project python scripts/check_release.py dist --tag v0.2.0
+uv run --no-project python scripts/check_release.py dist --tag v0.3.0
 uv run --no-project python scripts/qualify.py dist
 ```
 
