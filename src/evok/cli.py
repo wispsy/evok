@@ -31,8 +31,8 @@ requires-python = ">=3.12"
 dependencies = []
 
 [build-system]
-requires = ["uv_build>=0.13.6,<0.14.0"]
-build-backend = "uv_build"
+requires = ["evok-build>=0.1.0,<0.2.0"]
+build-backend = "evok_build.backend"
 """,
         encoding="utf-8",
     )
@@ -173,22 +173,17 @@ def cmd_prune(args: argparse.Namespace) -> int:
 
 
 def cmd_resolve(args: argparse.Namespace) -> int:
-    """Resolve dependency constraints in-memory."""
-    from evok.resolver import InMemoryProvider, Requirement, Resolver
+    """Resolve dependency constraints against a package index."""
+    import zipfile
 
-    provider = InMemoryProvider()
-    for req_str in args.requirements:
-        req = Requirement.parse(req_str)
-        # Choose a sensible default candidate version matching target or latest
-        target_v = "1.0.0"
-        if req.specifier.clauses:
-            for clause in req.specifier.clauses:
-                if hasattr(clause, "target"):
-                    target_v = str(clause.target)
-        provider.add_package(req.name, target_v)
+    from evok.index import PyPIProvider
+    from evok.resolver import ResolutionError, Resolver
 
-    resolver = Resolver(provider=provider)
-    graph = resolver.resolve(args.requirements)
+    try:
+        graph = Resolver(PyPIProvider(args.index_url)).resolve(args.requirements)
+    except (OSError, ResolutionError, TypeError, ValueError, zipfile.BadZipFile) as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return 1
 
     print("Resolved Graph:")
     for name, cand in sorted(graph.packages.items()):
@@ -210,6 +205,36 @@ def cmd_run(args: argparse.Namespace) -> int:
     with Environment.ephemeral():
         sys.argv = [str(script_path), *args.args]
         runpy.run_path(str(script_path), run_name="__main__")
+    return 0
+
+
+def cmd_install(args: argparse.Namespace) -> int:
+    """Install the current project's declared dependencies into an Evok environment."""
+    import subprocess
+    import zipfile
+
+    from evok.install import execute_install, plan_install
+    from evok.resolver import ResolutionError
+
+    try:
+        plan = plan_install(args.path, index_url=args.index_url)
+        if args.dry_run:
+            print(f"Would install {len(plan.wheels)} wheel(s) into {plan.environment}")
+            for wheel in plan.wheels:
+                print(f"  {wheel.filename} sha256:{wheel.sha256}")
+        else:
+            environment = execute_install(plan)
+            print(f"Installed {len(plan.wheels)} wheel(s) into {environment}")
+    except (
+        OSError,
+        ResolutionError,
+        TypeError,
+        ValueError,
+        subprocess.SubprocessError,
+        zipfile.BadZipFile,
+    ) as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return 1
     return 0
 
 
@@ -280,7 +305,9 @@ def main(argv: list[str] | None = None) -> int:
     p_build.add_argument("--dist", help="Output directory")
     p_build.add_argument("--target", choices=("macos-app",), help="Build an application target")
     p_build.add_argument("--dry-run", action="store_true", help="Show the planned build files")
-    p_build.add_argument("--zipapp", action="store_true", help="Also generate executable .pyz zipapp")
+    p_build.add_argument(
+        "--zipapp", action="store_true", help="Also generate executable .pyz zipapp"
+    )
 
     # scan
     p_scan = subparsers.add_parser("scan", help="Audit AST imports vs declared dependencies")
@@ -291,8 +318,20 @@ def main(argv: list[str] | None = None) -> int:
     p_prune.add_argument("path", nargs="?", default=".", help="Project directory")
 
     # resolve
-    p_resolve = subparsers.add_parser("resolve", help="Resolve dependency requirements in memory")
+    p_resolve = subparsers.add_parser("resolve", help="Resolve dependencies from a package index")
     p_resolve.add_argument("requirements", nargs="+", help="Package requirements")
+    p_resolve.add_argument(
+        "--index-url", default="https://pypi.org/simple/", help="JSON Simple API URL"
+    )
+
+    p_install = subparsers.add_parser(
+        "install", help="Install project dependencies into .evok/venv"
+    )
+    p_install.add_argument("path", nargs="?", default=".", help="Project directory")
+    p_install.add_argument(
+        "--index-url", default="https://pypi.org/simple/", help="JSON Simple API URL"
+    )
+    p_install.add_argument("--dry-run", action="store_true", help="Show selected wheels and hashes")
 
     # run
     p_run = subparsers.add_parser("run", help="Run a script with zero-venv virtualization")
@@ -313,6 +352,7 @@ def main(argv: list[str] | None = None) -> int:
         "scan": cmd_scan,
         "prune": cmd_prune,
         "resolve": cmd_resolve,
+        "install": cmd_install,
         "run": cmd_run,
         "info": cmd_info,
     }

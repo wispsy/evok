@@ -132,3 +132,19 @@ Echidnae's Python-to-JavaScript compiler module graph as references. A
 first-party JavaScript parser for Astree is a separate concern from Python
 project inspection. Parsethon's tokenizer and source maps are useful
 references for transformed sources and diagnostics.
+
+## Evok 0.2 package management
+
+The [Evok Project](https://github.com/orgs/wispsy/projects/24) tracks
+[index resolution](https://github.com/wispsy/evok/issues/26),
+[project dependency installation](https://github.com/wispsy/evok/issues/28),
+[self-hosting](https://github.com/wispsy/evok/issues/25), and
+[release qualification](https://github.com/wispsy/evok/issues/27).
+
+The resolver consumes JSON Simple indexes and selects hash-identified,
+interpreter-compatible universal wheels. `ev install` plans static base
+dependencies for the current interpreter and switches a project-local
+environment into place after the checked artifacts install successfully.
+Evok builds with the published `evok-build` backend, which keeps its independent
+bootstrap. The next package-management milestone covers lockfile-based sync
+and `ev run` dependency provisioning.

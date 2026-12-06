@@ -24,6 +24,10 @@ print(graph.get("httpx").version)  # 0.27.0
 print(graph.to_lock_dict())
 ```
 
+For real index resolution, pass `evok.index.PyPIProvider()` to `Resolver`.
+The selected candidates expose the wheel filename, URL, and SHA256 through
+their `wheel` attribute. See [supported wheel requirements](cli.md#ev-resolve-requirements).
+
 ---
 
 ## 2. `Environment.ephemeral()` (Zero-Venv Virtualization)
@@ -117,3 +121,18 @@ project with a `pyproject.toml`. A dynamic version is visible in
 `project.metadata.dynamic` until the project's backend supplies its value.
 Evok Build currently produces pure-Python wheel and sdist artifacts from
 static metadata.
+
+## 7. Project dependency installation
+
+```python
+from evok.install import execute_install, plan_install
+
+plan = plan_install(".")
+for wheel in plan.wheels:
+    print(wheel.filename, wheel.sha256)
+print(execute_install(plan))
+```
+
+The plan specifies the wheels chosen for the current interpreter.
+`execute_install()` verifies the artifact bytes and switches `.evok/venv` to
+the completed environment once installation succeeds.

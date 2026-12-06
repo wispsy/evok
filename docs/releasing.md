@@ -1,16 +1,21 @@
 # Releasing Evok
 
-Version 0.1.2 publishes `ev --version`, `ev -v` and equivalent `evok` commands
-already implemented on main. The runtime version, package metadata, both version flags and `info` agree.
-Version 0.1.1 introduced the flags but retained an old `info` banner; its files
-remain immutable.
-This patch does not make new performance or package-index compatibility claims.
+Evok 0.2.0 introduces real index resolution and isolated installation for
+supported universal Python wheels. Evok's wheel, source distribution, and
+editable installation use the published `evok-build==0.1.0` backend. New
+projects generated with `ev init` use Evok Build too.
 
-Build one wheel and sdist, then run `python scripts/check_release.py dist --tag
-v0.1.2` and `python scripts/qualify.py dist`. The latter installs each artifact
-outside the checkout, runs the existing behavioral suite and both installed CLI
-entry points, and checks dependency consistency. Platform/Python CI must pass
-before merging the release preparation.
+```sh
+uv build --no-sources --package evok --out-dir dist
+uv run --no-project python scripts/check_release.py dist --tag v0.2.0
+uv run --no-project python scripts/qualify.py dist
+```
+
+`--no-sources` selects published build requirements instead of workspace
+overrides. Qualification installs each artifact outside the checkout, runs
+the behavioral suite and both installed CLI entry points, and checks
+dependency consistency. Platform and interpreter CI must pass before merging
+the release preparation.
 
 Publish through `release.yaml`, environment `pypi`. The workflow uploads the same
 qualified files and retains SHA256/byte-size receipts. Verify actual PyPI bytes
@@ -36,8 +41,7 @@ python scripts/check_release.py dist-backend --distribution evok-build --tag evo
 python scripts/qualify_build.py dist-backend
 ```
 
-Publish `evok-build` before the first Evok release that declares it as a
-dependency. When preparing that Evok release for Homebrew, include the
-verified `evok-build` sdist as a formula resource. Before either release,
-qualify the paired local artifacts with
-`python scripts/qualify.py dist --backend-directory dist-backend`.
+If a future Evok release requires a new `evok-build` release, qualify the local
+artifact pair with `python scripts/qualify.py dist --backend-directory dist-backend`
+and publish the backend before Evok. Include the verified backend sdist as a
+formula resource when preparing Evok for Homebrew.

@@ -31,7 +31,7 @@ _VERSION_PATTERN = re.compile(
     (?:(?P<epoch>[0-9]+)!)?                           # epoch
     (?P<release>[0-9]+(?:\.[0-9]+)*)                  # release segment
     (?P<pre>[-._]?(?P<pre_kind>a|b|rc|alpha|beta|c|pre|preview)[-._]?(?P<pre_num>[0-9]+)?)?  # pre-release
-    (?P<post>[-._]?(?P<post_kind>post|rev|r)[-._]?(?P<post_num>[0-9]+)?)?                    # post-release
+    (?P<post>-(?P<post_implicit>[0-9]+)|[-._]?(?P<post_kind>post|rev|r)[-._]?(?P<post_num>[0-9]+)?)? # post-release
     (?P<dev>[-._]?(?P<dev_kind>dev)[-._]?(?P<dev_num>[0-9]+)?)?                              # dev-release
     (?:\+(?P<local>[a-z0-9]+(?:[-._][a-z0-9]+)*))?   # local version
     $
@@ -51,21 +51,21 @@ def _normalize_stage(
     """Map release suffixes to (stage, stage_num) preserving PEP 440 order."""
     if dev_kind is not None:
         num = int(dev_num) if dev_num else 0
-        return (STAGE_DEV, min(num, 2047))
+        return (STAGE_DEV, num)
 
     if pre_kind is not None:
         kind = pre_kind.lower()
         num = int(pre_num) if pre_num else 0
         if kind in ("a", "alpha"):
-            return (STAGE_ALPHA, min(num, 2047))
+            return (STAGE_ALPHA, num)
         elif kind in ("b", "beta"):
-            return (STAGE_BETA, min(num, 2047))
+            return (STAGE_BETA, num)
         elif kind in ("rc", "c", "pre", "preview"):
-            return (STAGE_RC, min(num, 2047))
+            return (STAGE_RC, num)
 
     if post_kind is not None:
         num = int(post_num) if post_num else 0
-        return (STAGE_POST, min(num, 2047))
+        return (STAGE_POST, num)
 
     return (STAGE_FINAL, 0)
 
@@ -73,7 +73,18 @@ def _normalize_stage(
 class BitPackedVersion:
     """PEP 440 Version packed into a 64-bit integer for fast sorting and comparison."""
 
-    __slots__ = ("_packed", "_raw", "epoch", "local", "release", "stage", "stage_num")
+    __slots__ = (
+        "_dev",
+        "_packed",
+        "_post",
+        "_pre",
+        "_raw",
+        "epoch",
+        "local",
+        "release",
+        "stage",
+        "stage_num",
+    )
 
     def __init__(self, raw_version: str) -> None:
         self._raw = raw_version.strip()
@@ -84,13 +95,28 @@ class BitPackedVersion:
         groups = match.groupdict()
         self.epoch = int(groups["epoch"]) if groups["epoch"] else 0
         self.release = tuple(int(seg) for seg in groups["release"].split("."))
-        self.local = groups["local"]
+        self.local = re.sub(r"[-_.]", ".", groups["local"].lower()) if groups["local"] else None
+        if self.local:
+            self.local = ".".join(
+                str(int(part)) if part.isdigit() else part for part in self.local.split(".")
+            )
+
+        pre_kind = groups["pre_kind"]
+        post_kind = groups["post_kind"] or ("post" if groups["post_implicit"] else None)
+        post_num = groups["post_num"] or groups["post_implicit"]
+        self._pre = (
+            _normalize_stage(pre_kind, groups["pre_num"], None, None, None, None)
+            if pre_kind
+            else None
+        )
+        self._post = int(post_num or 0) if post_kind else None
+        self._dev = int(groups["dev_num"] or 0) if groups["dev_kind"] else None
 
         self.stage, self.stage_num = _normalize_stage(
             groups["pre_kind"],
             groups["pre_num"],
-            groups["post_kind"],
-            groups["post_num"],
+            post_kind,
+            post_num,
             groups["dev_kind"],
             groups["dev_num"],
         )
@@ -106,6 +132,8 @@ class BitPackedVersion:
             and minor < 16384
             and patch < 16384
             and len(self.release) <= 3
+            and self.stage_num < 2048
+            and sum(part is not None for part in (self._pre, self._post, self._dev)) <= 1
         ):
             self._packed = (
                 (self.epoch << 56)
@@ -120,22 +148,43 @@ class BitPackedVersion:
 
     @property
     def is_prerelease(self) -> bool:
-        return self.stage in (STAGE_DEV, STAGE_ALPHA, STAGE_BETA, STAGE_RC)
+        return self._pre is not None or self._dev is not None
 
     @property
     def is_postrelease(self) -> bool:
-        return self.stage == STAGE_POST
+        return self._post is not None
 
     @property
     def is_devrelease(self) -> bool:
-        return self.stage == STAGE_DEV
+        return self._dev is not None
 
     @property
     def packed(self) -> int | None:
         return self._packed
 
+    def _release_key(self) -> tuple[int, tuple[int, ...]]:
+        end = len(self.release)
+        while end > 1 and self.release[end - 1] == 0:
+            end -= 1
+        return self.epoch, self.release[:end]
+
+    def _public_key(self) -> tuple[Any, ...]:
+        pre = self._pre or (STAGE_FINAL, 0)
+        if self._pre is None and self._post is None and self._dev is not None:
+            pre = (STAGE_DEV, 0)
+        post = -1 if self._post is None else self._post
+        dev = float("inf") if self._dev is None else self._dev
+        return (*self._release_key(), pre, post, dev)
+
+    def _local_key(self) -> tuple:
+        return (
+            tuple((1, int(part)) if part.isdigit() else (0, part) for part in self.local.split("."))
+            if self.local
+            else ()
+        )
+
     def _full_key(self) -> tuple[Any, ...]:
-        return (self.epoch, self.release, self.stage, self.stage_num, self.local or "")
+        return (*self._public_key(), self._local_key())
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, BitPackedVersion):
@@ -159,7 +208,7 @@ class BitPackedVersion:
         if self._packed is not None and other._packed is not None:
             if self._packed != other._packed:
                 return self._packed < other._packed
-            return (self.local or "") < (other.local or "")
+            return self._local_key() < other._local_key()
         return self._full_key() < other._full_key()
 
     def __le__(self, other: object) -> bool:
@@ -194,43 +243,63 @@ class VersionSpecifier:
             self.op = "=="
             self.target_str = clause
 
+        if self.op not in {"==", "!=", "<", "<=", ">", ">=", "~="}:
+            raise ValueError(f"Invalid version specifier: {clause!r}")
         self.is_wildcard = self.target_str.endswith(".*")
         if self.is_wildcard:
             prefix = self.target_str[:-2]
-            self.prefix_parts = [int(p) for p in prefix.split(".") if p.isdigit()]
+            if self.op not in {"==", "!="} or not re.fullmatch(r"(?:\d+!)?\d+(?:\.\d+)*", prefix):
+                raise ValueError(f"Invalid wildcard specifier: {clause!r}")
+            version = BitPackedVersion(prefix)
+            self.prefix_epoch = version.epoch
+            self.prefix_parts = version.release
         else:
             self.target = BitPackedVersion(self.target_str)
+            if self.op == "~=" and len(self.target.release) < 2:
+                raise ValueError(f"Compatible release specifier needs two components: {clause!r}")
 
     def contains(self, v: BitPackedVersion | str) -> bool:
         ver = v if isinstance(v, BitPackedVersion) else BitPackedVersion(v)
 
         if self.is_wildcard:
-            prefix_match = ver.release[: len(self.prefix_parts)] == tuple(self.prefix_parts)
-            if self.op in ("==", "==="):
-                return prefix_match
-            elif self.op == "!=":
-                return not prefix_match
-            return False
+            return self._has_prefix(ver, self.prefix_epoch, self.prefix_parts) == (self.op == "==")
 
+        # An exact specifier without a local label matches all local builds of its version.
+        equal = (
+            ver == self.target
+            if self.target.local
+            else ver._public_key() == self.target._public_key()
+        )
         if self.op == "==":
-            return ver == self.target
+            return equal
         elif self.op == "!=":
-            return ver != self.target
-        elif self.op == "<":
-            return ver < self.target
+            return not equal
+        lhs, rhs = ver._public_key(), self.target._public_key()
+        if self.op == "<":
+            return lhs < rhs and not (
+                ver.is_prerelease
+                and not self.target.is_prerelease
+                and ver._release_key() == self.target._release_key()
+            )
         elif self.op == "<=":
-            return ver <= self.target
+            return lhs <= rhs
         elif self.op == ">":
-            return ver > self.target
+            return lhs > rhs and not (
+                ver.is_postrelease
+                and not self.target.is_postrelease
+                and ver._release_key() == self.target._release_key()
+            )
         elif self.op == ">=":
-            return ver >= self.target
+            return lhs >= rhs
         elif self.op == "~=":
             # PEP 440 compatible release: ~=X.Y.Z is >= X.Y.Z, == X.Y.*
-            if ver < self.target:
-                return False
-            base_len = max(len(self.target.release) - 1, 1)
-            return ver.release[:base_len] == self.target.release[:base_len]
+            return lhs >= rhs and self._has_prefix(ver, self.target.epoch, self.target.release[:-1])
         return False
+
+    @staticmethod
+    def _has_prefix(version: BitPackedVersion, epoch: int, prefix: tuple[int, ...]) -> bool:
+        release = version.release + (0,) * max(0, len(prefix) - len(version.release))
+        return version.epoch == epoch and release[: len(prefix)] == prefix
 
     def __contains__(self, v: BitPackedVersion | str) -> bool:
         return self.contains(v)

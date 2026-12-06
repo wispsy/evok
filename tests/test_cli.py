@@ -12,8 +12,8 @@ def test_cli_init_and_scan(tmp_path: Path) -> None:
     rc = main(["init", str(proj_dir), "--name", "cli-proj"])
     assert rc == 0
     project = tomllib.loads((proj_dir / "pyproject.toml").read_text())
-    assert project["build-system"]["build-backend"] == "uv_build"
-    assert project["build-system"]["requires"] == ["uv_build>=0.13.6,<0.14.0"]
+    assert project["build-system"]["build-backend"] == "evok_build.backend"
+    assert project["build-system"]["requires"] == ["evok-build>=0.1.0,<0.2.0"]
     assert (proj_dir / "src" / "cli_proj" / "__init__.py").exists()
 
     # Add code with unused and missing deps
@@ -58,9 +58,29 @@ def test_cli_build(tmp_path: Path) -> None:
     assert (dist / "built_proj.pyz").exists()
 
 
-def test_cli_resolve() -> None:
-    rc = main(["resolve", "requests>=2.0", "rich"])
-    assert rc == 0
+def test_cli_resolve(wheel_index, capsys) -> None:
+    wheel_index.add("example-pkg", "1.0", sidecar=False)
+    wheel_index.add("example-pkg", "2.0", ["other>=1; python_version >= '3.12'"])
+    wheel_index.add("example-pkg", "3.0", yanked="broken")
+    wheel_index.add("example-pkg", "4.0", **{"requires-python": ">=4"})
+    wheel_index.offer("example-pkg", "example_pkg-5.0-cp314-cp314-macosx.whl", b"", False)
+    wheel_index.add("other", "1.2", ["missing[feature]; extra == 'optional'"], sidecar=False)
+    assert main(["resolve", "Example.Pkg>=2", "--index-url", wheel_index.url]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "Resolved Graph:",
+        "  example-pkg == 2.0",
+        "  other == 1.2",
+    ]
+    assert not any("example_pkg-1.0" in url for url in wheel_index.requests)
+    assert main(["resolve", "missing", "--index-url", wheel_index.url]) == 1
+    assert "no matching candidate for missing" in capsys.readouterr().err
+
+
+def test_cli_resolve_rejects_mismatched_metadata_hash(wheel_index, capsys):
+    url = wheel_index.add("example-pkg", "1.0")
+    wheel_index.responses[url + ".metadata"] += b"changed"
+    assert main(["resolve", "example-pkg", "--index-url", wheel_index.url]) == 1
+    assert "SHA256 mismatch" in capsys.readouterr().err
 
 
 def test_build_dry_run_shows_files_without_creating_output(tmp_path, capsys):

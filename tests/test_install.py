@@ -1,0 +1,55 @@
+import subprocess
+
+from evok.cli import main
+
+
+def test_install_project_and_keep_live_environment_on_failure(wheel_index, tmp_path, capsys):
+    url = wheel_index.add("example-pkg", "1.0", ["leaf==1"], sidecar=True)
+    wheel_index.add("leaf", "1.0", sidecar=False)
+    config = tmp_path / "pyproject.toml"
+    content = '[project]\nname = "consumer"\nversion = "1.0"\ndependencies = ["example-pkg"]\n'
+    config.write_text(content)
+    args = ["install", str(tmp_path), "--index-url", wheel_index.url]
+    state = tmp_path / ".evok"
+    assert main([*args, "--dry-run"]) == 0
+    assert "example_pkg-1.0-py3-none-any.whl sha256:" in capsys.readouterr().out
+    assert not state.exists()
+
+    assert main(args) == 0
+    environment = state / "venv"
+    active = environment.resolve(strict=True)
+    result = subprocess.run(
+        [str(environment / "bin" / "example-pkg")], check=True, capture_output=True, text=True
+    )
+    assert result.stdout.strip() == "installed from a wheel"
+    subprocess.run(
+        [str(environment / "bin" / "python"), "-I", "-c", "import example_pkg, leaf"], check=True
+    )
+    assert config.read_text() == content
+
+    wheel_index.responses[url] += b"changed"
+    assert main(args) == 1
+    assert "SHA256 mismatch" in capsys.readouterr().err
+    assert environment.resolve(strict=True) == active
+    assert list(state.glob("env-*")) == [active]
+
+
+def test_install_removes_an_environment_when_installation_fails(wheel_index, tmp_path, monkeypatch):
+    import venv
+
+    import pytest
+
+    from evok.install import execute_install, plan_install
+
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "consumer"\nversion = "1"\n')
+    plan = plan_install(tmp_path, index_url=wheel_index.url)
+    active = execute_install(plan).resolve(strict=True)
+
+    def fail(_builder, _directory):
+        raise OSError("environment setup failed")
+
+    monkeypatch.setattr(venv.EnvBuilder, "create", fail)
+    with pytest.raises(OSError, match="environment setup failed"):
+        execute_install(plan)
+    assert plan.environment.resolve(strict=True) == active
+    assert list(plan.environment.parent.glob("env-*")) == [active]
