@@ -1,0 +1,335 @@
+"""Inspect and install verified wheel payloads into a POSIX virtual environment."""
+
+from __future__ import annotations
+
+import base64
+import configparser
+import csv
+import hashlib
+import io
+import os
+import re
+import shlex
+import stat
+import sys
+import sysconfig
+import unicodedata
+import zipfile
+from dataclasses import dataclass
+from email.parser import BytesParser
+from pathlib import Path, PurePosixPath
+
+from evok.metadata import parse_metadata_bytes
+from evok.pep440 import BitPackedVersion
+from evok.resolver import canonical_name
+from evok.wheel_tags import HostTags, WheelName
+
+_MAX_EXPANDED = 512 * 1024**2
+_MAX_ENTRIES = 20_000
+_MAX_CONTROL = 8 * 1024**2
+_HASHES = {"sha256", "sha384", "sha512"}
+_DOTTED = r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*"
+_ENTRY_POINT = re.compile(rf"(?P<module>{_DOTTED})\s*:\s*(?P<attribute>{_DOTTED})(?:\s*\[[^]]*\])?")
+
+
+@dataclass(frozen=True)
+class WheelInstallFile:
+    destination: PurePosixPath
+    source: str | None
+    executable: bool = False
+    generated: bytes | None = None
+
+
+@dataclass(frozen=True)
+class WheelInstallPlan:
+    environment: Path
+    sha256: str
+    files: tuple[WheelInstallFile, ...]
+    record: PurePosixPath
+    library: PurePosixPath
+
+
+def _parts(path: str) -> tuple[str, ...]:
+    parts = tuple(path.split("/"))
+    if any(part in {"", ".", ".."} or any(char in part for char in "\\\0\r\n:") for part in parts):
+        raise ValueError(f"Invalid wheel path: {path!r}")
+    return parts
+
+
+def _archive_files(archive: zipfile.ZipFile) -> dict[str, zipfile.ZipInfo]:
+    entries = archive.infolist()
+    if len(entries) > _MAX_ENTRIES or sum(info.file_size for info in entries) > _MAX_EXPANDED:
+        raise ValueError("Wheel exceeds expanded size or file count limits")
+    files = {}
+    seen = set()
+    for info in entries:
+        if info.filename != info.orig_filename:
+            raise ValueError("Wheel contains an invalid archive member name")
+        name = info.filename.removesuffix("/") if info.is_dir() else info.filename
+        _parts(name)
+        file_type = stat.S_IFMT(info.external_attr >> 16)
+        if name in seen or file_type not in {0, stat.S_IFDIR if info.is_dir() else stat.S_IFREG}:
+            raise ValueError(f"Duplicate or unsupported wheel member: {name}")
+        seen.add(name)
+        if not info.is_dir():
+            files[name] = info
+    return files
+
+
+def _read_control(archive: zipfile.ZipFile, filename: str) -> bytes:
+    try:
+        member = archive.getinfo(filename)
+    except KeyError as error:
+        raise ValueError(f"Wheel is missing {filename}") from error
+    if member.file_size > _MAX_CONTROL:
+        raise ValueError(f"Wheel metadata exceeds the size limit: {filename}")
+    return archive.read(member)
+
+
+def _encoded_hash(digest: bytes) -> str:
+    return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+
+
+def _verify_record(archive, files, record):
+    rows = {}
+    try:
+        for row in csv.reader(
+            io.StringIO(_read_control(archive, record).decode("utf-8"), newline=""), strict=True
+        ):
+            if len(row) != 3 or row[0] in rows:
+                raise ValueError("Invalid or duplicate wheel RECORD row")
+            rows[row[0]] = (row[1], row[2])
+    except csv.Error as error:
+        raise ValueError("Invalid wheel RECORD") from error
+    if set(rows) != files.keys() or rows.get(record) != ("", ""):
+        raise ValueError("Wheel RECORD does not cover the archive files")
+    for name, info in files.items():
+        if name == record:
+            continue
+        digest, size = rows[name]
+        algorithm, _, encoded = digest.partition("=")
+        if algorithm not in _HASHES or size != str(info.file_size):
+            raise ValueError(f"Invalid wheel RECORD hash or size for {name}")
+        with archive.open(info) as stream:
+            if _encoded_hash(hashlib.file_digest(stream, algorithm).digest()) != encoded:
+                raise ValueError(f"Wheel RECORD hash mismatch for {name}")
+
+
+def _schemes(environment: Path, wheel: WheelName) -> dict[str, PurePosixPath]:
+    paths = sysconfig.get_paths(
+        "venv", vars={"base": str(environment), "platbase": str(environment)}
+    )
+    schemes = {
+        key: PurePosixPath(Path(paths[key]).relative_to(environment))
+        for key in ("purelib", "platlib", "scripts", "data")
+    }
+    schemes["headers"] = PurePosixPath(
+        "include",
+        "site",
+        f"python{sys.version_info.major}.{sys.version_info.minor}",
+        canonical_name(wheel.distribution),
+    )
+    return schemes
+
+
+def _launcher(python: Path) -> bytes:
+    path = str(python)
+    if "\n" in path or "\r" in path:
+        raise ValueError("An environment interpreter path cannot contain a newline")
+    simple = b"#!" + os.fsencode(path) + b"\n"
+    if not any(char.isspace() for char in path) and len(simple) <= 127:
+        return simple
+    return f"#!/bin/sh\n'''exec' {shlex.quote(path)} \"$0\" \"$@\"\n' '''\n".encode()
+
+
+def _entry_scripts(archive, dist_info, schemes, launcher):
+    source = dist_info + "/entry_points.txt"
+    if source not in archive.namelist():
+        return
+    parser = configparser.ConfigParser(interpolation=None, delimiters=("=",))
+    parser.optionxform = str
+    try:
+        parser.read_string(_read_control(archive, source).decode("utf-8"))
+    except configparser.Error as error:
+        raise ValueError("Invalid wheel entry_points.txt") from error
+    if parser.defaults():
+        raise ValueError("Wheel entry points cannot use default values")
+    for group in ("console_scripts", "gui_scripts"):
+        if group not in parser:
+            continue
+        for name, declaration in parser[group].items():
+            match = _ENTRY_POINT.fullmatch(declaration)
+            if len(_parts(name)) != 1 or match is None:
+                raise ValueError(f"Invalid wheel entry point: {name}")
+            attributes = match["attribute"].split(".")
+            body = (
+                "import sys\nfrom importlib import import_module\n"
+                f"entry = import_module({match['module']!r})\n"
+                f"for name in {attributes!r}:\n    entry = getattr(entry, name)\n"
+                "sys.exit(entry())\n"
+            ).encode()
+            yield WheelInstallFile(schemes["scripts"] / name, None, True, launcher + body)
+
+
+def _destinations(files, record):
+    def key(path):
+        text = path.as_posix()
+        return unicodedata.normalize("NFC", text).casefold() if sys.platform == "darwin" else text
+
+    destinations = [item.destination for item in files] + [record]
+    names = {key(path) for path in destinations}
+    if len(names) != len(destinations):
+        raise ValueError("Wheel installation paths collide")
+    directories = set()
+    for path in destinations:
+        _parts(path.as_posix())
+        if path.parts[0].startswith(".evok-") or path.parts[0] == ".activate-venv":
+            raise ValueError(f"Wheel destination is reserved: {path}")
+        for parent in path.parents:
+            if parent == PurePosixPath("."):
+                continue
+            if key(parent) in names:
+                raise ValueError(
+                    f"Wheel installation path is both a directory and a file: {parent}"
+                )
+            directories.add(parent)
+    return destinations, sorted(directories, key=lambda path: (len(path.parts), path))
+
+
+def plan_wheel_install(environment: Path | str, filename: str, content: bytes) -> WheelInstallPlan:
+    """Verify a wheel and describe each file placement before changing the environment."""
+    name = WheelName.parse(filename)
+    host = HostTags.current()
+    if name is None or host.preference(name.tags) is None:
+        raise ValueError(f"Wheel is incompatible with this interpreter: {filename}")
+    root = Path(environment).resolve()
+    schemes = _schemes(root, name)
+    launcher = _launcher(root / schemes["scripts"] / "python")
+    with zipfile.ZipFile(io.BytesIO(content)) as archive:
+        entries = _archive_files(archive)
+        dist_infos = {
+            path.split("/", 1)[0]
+            for path in entries
+            if path.split("/", 1)[0].endswith(".dist-info")
+        }
+        if len(dist_infos) != 1:
+            raise ValueError("Wheel must have one .dist-info directory")
+        dist_info = dist_infos.pop()
+        stem = dist_info.removesuffix(".dist-info")
+        distribution, _, version = stem.rpartition("-")
+        metadata = parse_metadata_bytes(_read_control(archive, dist_info + "/METADATA"))
+        if (
+            canonical_name(distribution) != canonical_name(name.distribution)
+            or canonical_name(metadata.name) != canonical_name(name.distribution)
+            or BitPackedVersion(version) != BitPackedVersion(name.version)
+            or BitPackedVersion(metadata.version) != BitPackedVersion(name.version)
+        ):
+            raise ValueError(f"Wheel metadata identity differs from {filename}")
+        headers = BytesParser().parsebytes(_read_control(archive, dist_info + "/WHEEL"))
+        if not re.fullmatch(r"1\.\d+", headers.get("Wheel-Version", "")):
+            raise ValueError("Unsupported Wheel-Version")
+        pure = headers.get("Root-Is-Purelib", "").lower()
+        if pure not in {"true", "false"}:
+            raise ValueError("Wheel must declare Root-Is-Purelib")
+        declared_tags = set(headers.get_all("Tag", ()))
+        if not any("-".join(tag) in declared_tags and host.preference((tag,)) for tag in name.tags):
+            raise ValueError("Wheel tags do not match a supported filename tag")
+        library = schemes["purelib" if pure == "true" else "platlib"]
+        original_record = dist_info + "/RECORD"
+        for signature in (original_record + ".jws", original_record + ".p7s"):
+            entries.pop(signature, None)
+        _verify_record(archive, entries, original_record)
+
+        files = []
+        for path, info in entries.items():
+            if path in {original_record, dist_info + "/INSTALLER"}:
+                continue
+            first, *parts = _parts(path)
+            executable = bool(info.external_attr >> 16 & 0o111)
+            generated = None
+            if first.endswith(".data"):
+                if first != stem + ".data" or len(parts) < 2 or parts[0] not in schemes:
+                    raise ValueError(f"Unsupported wheel data destination: {path}")
+                scheme, *relative = parts
+                target = schemes[scheme].joinpath(*relative)
+                if scheme == "scripts":
+                    executable = True
+                    with archive.open(info) as script:
+                        first_line = script.readline(16)
+                        if first_line.rstrip(b"\r\n") in {b"#!python", b"#!pythonw"}:
+                            if info.file_size > _MAX_CONTROL:
+                                raise ValueError(f"Wheel script exceeds the rewrite limit: {path}")
+                            generated = launcher + script.read()
+            else:
+                target = library / path
+            files.append(WheelInstallFile(target, path, executable, generated))
+        files.extend(_entry_scripts(archive, dist_info, schemes, launcher))
+        files.append(WheelInstallFile(library / dist_info / "INSTALLER", None, generated=b"evok\n"))
+    record = library / original_record
+    _destinations(files, record)
+    return WheelInstallPlan(
+        root, hashlib.sha256(content).hexdigest(), tuple(files), record, library
+    )
+
+
+def execute_wheel_install(plan: WheelInstallPlan, content: bytes) -> None:
+    """Apply a verified plan with exclusive file creation and installed RECORD hashes."""
+    if hashlib.sha256(content).hexdigest() != plan.sha256:
+        raise ValueError("Wheel archive changed after planning")
+    if not (plan.environment / "pyvenv.cfg").is_file():
+        raise ValueError("Wheel installation requires a virtual environment")
+    destinations, directories = _destinations(plan.files, plan.record)
+    for path in directories:
+        directory = plan.environment / path
+        if directory.is_symlink() or (directory.exists() and not directory.is_dir()):
+            raise ValueError(f"Wheel cannot use existing directory path: {directory}")
+    for path in destinations:
+        target = plan.environment / path
+        if target.exists() or target.is_symlink():
+            raise ValueError(f"Wheel would overwrite an existing file: {target}")
+    created = []
+    written = []
+    rows = []
+    try:
+        for path in directories:
+            directory = plan.environment / path
+            if not directory.exists():
+                directory.mkdir()
+                created.append(directory)
+        with zipfile.ZipFile(io.BytesIO(content)) as archive:
+            for item in plan.files:
+                target = plan.environment / item.destination
+                source = (
+                    io.BytesIO(item.generated)
+                    if item.generated is not None
+                    else archive.open(item.source)
+                )
+                digest = hashlib.sha256()
+                size = 0
+                with source, target.open("xb") as stream:
+                    written.append(target)
+                    while chunk := source.read(1024**2):
+                        stream.write(chunk)
+                        digest.update(chunk)
+                        size += len(chunk)
+                if item.executable:
+                    target.chmod(0o755)
+                rows.append(
+                    (
+                        os.path.relpath(item.destination, plan.library),
+                        "sha256=" + _encoded_hash(digest.digest()),
+                        str(size),
+                    )
+                )
+        record = plan.environment / plan.record
+        with record.open("x", encoding="utf-8", newline="") as stream:
+            written.append(record)
+            writer = csv.writer(stream, lineterminator="\n")
+            writer.writerows(sorted(rows))
+            writer.writerow((os.path.relpath(plan.record, plan.library), "", ""))
+    except BaseException:
+        for target in reversed(written):
+            target.unlink(missing_ok=True)
+        for directory in reversed(created):
+            directory.rmdir()
+        raise

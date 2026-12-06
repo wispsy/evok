@@ -1,21 +1,22 @@
 # Releasing Evok
 
-Evok 0.3.0 covers static dependency editing, single-target locks, exact sync,
-reusable project environments, and project-aware script execution. Evok's
-wheel, source distribution, and editable installation use the published
-`evok-build==0.1.0` backend.
+Evok 0.4.0 ships a native wheel installer, a shared SHA256 artifact cache, and
+compatible CPython platform wheel selection. Evok’s wheel, source distribution,
+and editable installation use the published `evok-build==0.1.0` backend.
 
 ```sh
 uv build --no-sources --package evok --out-dir dist
-uv run --no-project python scripts/check_release.py dist --tag v0.3.0
+uv run --no-project python scripts/check_release.py dist --tag v0.4.0
 uv run --no-project python scripts/qualify.py dist
+uv run --no-project python scripts/qualify_native.py dist
 ```
 
 `--no-sources` selects published build requirements instead of workspace
 overrides. Qualification installs each artifact outside the checkout, runs
 the behavioral suite and both installed CLI entry points, and checks
 dependency consistency. Platform and interpreter CI must pass before merging
-the release preparation.
+the release preparation. The native qualification also installs a pinned
+platform wheel through the candidate Evok CLI and imports its compiled module.
 
 Publish through `release.yaml`, environment `pypi`. The workflow uploads the same
 qualified files and retains SHA256/byte-size receipts. Verify actual PyPI bytes

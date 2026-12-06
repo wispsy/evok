@@ -67,6 +67,7 @@ class WheelIndex:
 def wheel_index(tmp_path, monkeypatch):
     from evok.metadata import PyPISimpleClient
 
+    monkeypatch.setenv("EVOK_CACHE_DIR", str(tmp_path / "artifact-cache"))
     index = WheelIndex(tmp_path / "fixture-index")
     original_init = PyPISimpleClient.__init__
 

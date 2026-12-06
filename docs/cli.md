@@ -121,12 +121,12 @@ ev resolve "requests>=2.28" "rich>=13.0"
 ev resolve --index-url https://mirror.example.org/simple/ "rich>=13.0"
 ```
 
-Evok 0.2 supports universal Python 3 wheels (`none-any`) with a SHA256 advertised
-by a JSON Simple index. It checks `Requires-Python` and evaluates base dependency
-markers for the current interpreter. It skips yanked releases. Platform wheels,
-source builds, requested extras, and direct references are outside this release's
-resolution scope. The command exits with an error if it cannot select compatible
-wheels. It leaves the project and interpreter environment untouched.
+Evok supports universal Python 3 wheels and compatible CPython platform wheels
+with a SHA256 advertised by a JSON Simple index. Platform selection covers
+macOS arm64, x86-64 and universal2, and glibc Linux x86-64 and AArch64. It checks
+Python requirements, ABI and platform tags, and base dependency markers for the
+current interpreter. It skips yanked releases. Source builds, requested extras,
+and direct references are outside this release’s resolution scope.
 
 ### `ev install [directory]`
 
@@ -141,8 +141,9 @@ ev install
 .evok/venv/bin/python -c 'import rich'
 ```
 
-Evok verifies each wheel, then uses the interpreter's bundled pip to install
-the exact files offline. The selected environment becomes active only after
+Evok verifies each wheel and installs it with its native wheel installer. It
+places wheel data, generates console and GUI launchers, and records the exact
+installed files. The selected environment becomes active only after
 installation succeeds. An identical plan reuses a completed environment.
 Changed interpreter or wheel inputs create a separate environment under `.evok`.
 The command resolves project dependencies from the index, writes `evok.lock`,
@@ -185,6 +186,23 @@ Garbage collection previews removals by default. It keeps the active and previou
 environments, environments held by an Evok process lease, and environments
 newer than seven days. Use `--older-than-days` to adjust the cutoff. Close
 shells or processes using an inactive environment directly before removing it.
+
+### `ev cache`
+
+Evok shares verified wheel archives across projects by SHA256. An environment
+can be rebuilt from cached wheels even when their download hosts are unavailable.
+Cache reads revalidate the wheel’s hash and refresh its last-used time. The
+default directory is `~/.cache/evok/artifacts/sha256`, under `EVOK_CACHE_DIR`
+when set.
+
+```bash
+ev cache info
+ev cache prune --dry-run
+ev cache prune --apply --older-than-days 30
+```
+
+Pruning previews removals by default. Applying it removes cached archive bytes
+last used before the cutoff. Installed environments retain their own files.
 
 ### `ev run <script.py> [args...]`
 

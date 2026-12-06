@@ -352,6 +352,30 @@ def cmd_environment(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_cache(args: argparse.Namespace) -> int:
+    from evok.artifact_cache import ArtifactCache
+
+    cache = ArtifactCache()
+    try:
+        if args.action == "info":
+            entries = cache.entries()
+            print(
+                f"{len(entries)} cached wheel artifact(s), {sum(entry.size for entry in entries)} bytes"
+            )
+            print(cache.directory)
+        else:
+            entries = cache.collect(older_than_days=args.older_than_days, apply=args.apply)
+            verb = "Removed" if args.apply else "Would remove"
+            for entry in entries:
+                print(f"{verb} {entry.sha256} ({entry.size} bytes)")
+            if not entries:
+                print("No wheel artifacts eligible for removal.")
+    except (OSError, ValueError) as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def cmd_info(args: argparse.Namespace) -> int:
     """Display runtime environment and filesystem capabilities."""
     import platform
@@ -496,6 +520,19 @@ def main(argv: list[str] | None = None) -> int:
                 "--older-than-days", type=int, default=7, help="Minimum age in days"
             )
 
+    p_cache = subparsers.add_parser("cache", help="Inspect and manage cached wheel archives")
+    cache_actions = p_cache.add_subparsers(dest="action", required=True)
+    cache_actions.add_parser("info", help="Show cached wheel count and size")
+    p_prune_cache = cache_actions.add_parser(
+        "prune", help="Preview or remove old cached wheel archives"
+    )
+    mode = p_prune_cache.add_mutually_exclusive_group()
+    mode.add_argument("--dry-run", action="store_true", help="Preview removal (default)")
+    mode.add_argument("--apply", action="store_true", help="Remove eligible cached archives")
+    p_prune_cache.add_argument(
+        "--older-than-days", type=int, default=30, help="Minimum age in days"
+    )
+
     # run
     p_run = subparsers.add_parser("run", help="Run a script in its project's locked environment")
     p_run.add_argument("script", help="Python script to run")
@@ -521,6 +558,7 @@ def main(argv: list[str] | None = None) -> int:
         "lock": cmd_lock,
         "sync": cmd_install,
         "env": cmd_environment,
+        "cache": cmd_cache,
         "run": cmd_run,
         "info": cmd_info,
     }

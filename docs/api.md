@@ -143,3 +143,8 @@ the completed environment once installation succeeds.
 `locked_environment()` provisions and holds the selected environment for the
 duration of a context manager. `ProjectEnvironments` provides environment
 inspection, activation, rollback and cleanup.
+
+`evok.wheel_install.plan_wheel_install(environment, filename, content)` verifies
+wheel contents and returns file placements and generated launchers for a
+virtual environment. `execute_wheel_install(plan, content)` applies the plan,
+refusing collisions and recording the installed files.

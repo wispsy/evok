@@ -161,5 +161,13 @@ bootstrap.
 - [REL-16](https://github.com/wispsy/evok/issues/30) tracks local and installed
   artifact qualification and final integration.
 
-The next milestone covers native wheel installation, content-addressed
-artifact caching, and platform wheel compatibility.
+## Evok 0.4 independent wheel installation
+
+- [TAG-01](https://github.com/wispsy/evok/issues/38) selects compatible CPython
+  wheels for macOS and glibc Linux.
+- [WHEEL-01](https://github.com/wispsy/evok/issues/37) plans and installs wheel
+  files, data, scripts and metadata without an external installer.
+- [CACHE-01](https://github.com/wispsy/evok/issues/39) shares verified archives
+  and provides explicit cache inspection and pruning.
+- [REL-17](https://github.com/wispsy/evok/issues/36) qualifies real compiled
+  wheel installation on Linux and macOS and verifies the PyPI release.
