@@ -131,17 +131,27 @@ from their checked-in backend through PEP 517 `backend-path`.
 
 ## Evok 0.6 packaging compatibility and correctness
 
-- Support PEP 508 extras across the dependency graph and direct references with
+- [COMPAT-01](https://github.com/wispsy/evok/issues/61) supports PEP 508 extras
+  across the dependency graph and direct wheel references with
   explicit locked provenance and artifact verification.
-- Introduce an explicit `ResolutionTarget` covering Python, implementation,
+- [TARGET-01](https://github.com/wispsy/evok/issues/58) introduces a
+  `ResolutionTarget` covering Python, implementation,
   platform, and architecture. Separate compatibility from the resolution
   host, preserve marker-dependent selections, and verify wheel tags at replay.
   Start with portable single-target locks and plan multi-target locks separately.
-- Report actionable resolution conflicts, including the dependency chains
+- [RESOLVE-01](https://github.com/wispsy/evok/issues/60) reports actionable
+  resolution conflicts, including the dependency chains
   that introduced incompatible constraints.
-- Verify reused environments against installed records. Define how to detect
-  missing or changed files and repair them while preserving activation and
-  rollback guarantees.
+- [ENV-02](https://github.com/wispsy/evok/issues/59) verifies reused environments
+  against installed records and repairs missing or changed files while
+  preserving activation and rollback. Recover interrupted lock and environment
+  switches on the next operation.
+- [SOURCE-01](https://github.com/wispsy/evok/issues/62) migrates the checkout to
+  Evok workspace configuration and explicit local package sources.
+- [SELF-02](https://github.com/wispsy/evok/issues/65) bootstraps development
+  dependencies through Evok, replays committed dependency snapshots on the
+  Python 3.12–3.14 CI matrix, and coordinates both workspace builds. Retain uv
+  for interpreter provisioning and uv and pip for independent artifact checks.
 
 ## Evok 0.7 programmable build infrastructure
 
@@ -168,7 +178,9 @@ from their checked-in backend through PEP 517 `backend-path`.
   for metadata retrieval, downloads, and independent builds.
 - Measure cold and warm installs, resolution, environment reuse, and workspace
   builds across representative packages. Compare equivalent workloads against
-  pip and uv with tool versions, cache state, and platform recorded.
+  pip and uv with tool versions, cache state, and platform recorded. Include
+  large and native wheels, substantial dependency graphs, CLI startup,
+  in-process execution, memory, and disk use.
 - Pilot adoption in pure-Python Wispsy libraries with static metadata, then
   qualify multi-distribution projects such as Pretty Notebook. Keep uv as a
   compatibility reference during the pilots. Evaluate optional integrations

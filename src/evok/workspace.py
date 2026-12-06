@@ -24,13 +24,38 @@ def workspace_builder(project: Project) -> Builder:
     return Builder(project)
 
 
-def _workspace_table(project: Project) -> Mapping | None:
+def _settings(project: Project) -> Mapping:
     tool = project.config.get("tool", {})
     settings = tool.get("evok", {}) if isinstance(tool, Mapping) else {}
-    table = settings.get("workspace") if isinstance(settings, Mapping) else None
+    return settings if isinstance(settings, Mapping) else {}
+
+
+def _workspace_table(project: Project) -> Mapping | None:
+    table = _settings(project).get("workspace")
     if table is not None and not isinstance(table, Mapping):
         raise TypeError("[tool.evok.workspace] must be a table")
     return table
+
+
+def check_workspace_sources(project: Project, projects: Mapping[str, Project]) -> None:
+    """Validate local source declarations before resolving dependencies."""
+    sources = _settings(project).get("sources", {})
+    if not isinstance(sources, Mapping):
+        raise TypeError("[tool.evok.sources] must be a table")
+    names = set()
+    for name, source in sources.items():
+        normalized = canonical_name(name)
+        if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", normalized) or normalized in names:
+            raise ValueError(f"Invalid or duplicate source name: {name!r}")
+        if (
+            not isinstance(source, Mapping)
+            or set(source) != {"workspace"}
+            or source["workspace"] is not True
+        ):
+            raise ValueError(f"Source {name!r} must declare workspace = true")
+        if normalized not in projects:
+            raise ValueError(f"Source {name!r} names a package outside this Evok workspace")
+        names.add(normalized)
 
 
 def _member_projects(root: Project, table: Mapping) -> Mapping[str, Project]:
@@ -134,6 +159,10 @@ class Workspace:
                     or closest == project.root
                     or any(member.root == closest for member in projects.values())
                 ):
+                    check_workspace_sources(project, projects)
+                    for member in projects.values():
+                        if member.root != project.root:
+                            check_workspace_sources(member, projects)
                     return cls(project, projects)
                 return None
         return None

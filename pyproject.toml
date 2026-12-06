@@ -51,8 +51,5 @@ source-include = [
 [tool.evok.workspace]
 members = ["packages/evok-build"]
 
-[tool.uv.workspace]
-members = ["packages/evok-build"]
-
-[tool.uv.sources]
+[tool.evok.sources]
 evok-build = { workspace = true }

@@ -61,6 +61,16 @@ def test_workspace_requires_members_to_stay_under_root(tmp_path):
         Workspace.discover(tmp_path)
 
 
+def test_workspace_source_requires_a_matching_local_member(wheel_index, tmp_path, capsys):
+    config = write_project(tmp_path, "app", ("missing",), workspace=("packages/*",))
+    config.write_text(config.read_text() + "\n[tool.evok.sources]\nmissing = {workspace = true}\n")
+    write_project(tmp_path / "packages/actual", "actual")
+    wheel_index.add("missing", "1.0")
+    assert main(["lock", str(tmp_path), "--index-url", wheel_index.url]) == 1
+    assert "names a package outside this Evok workspace" in capsys.readouterr().err
+    assert not wheel_index.requests
+
+
 @pytest.mark.parametrize("groups", [(), ("test",)])
 def test_workspace_lock_includes_each_projects_requirements_once(wheel_index, tmp_path, groups):
     config = write_project(tmp_path, "app", ("local-lib",), workspace=("packages/*",))
@@ -85,6 +95,7 @@ def test_workspace_lock_sync_and_live_edits_from_member(wheel_index, tmp_path, c
     root.write_text(
         '[tool.evok.workspace]\nmembers = ["packages/*"]\n'
         '[dependency-groups]\ndev = ["external-pkg"]\n'
+        "[tool.evok.sources]\nLocal_Lib = {workspace = true}\n"
     )
     wheel_index.add("local-lib", "9.0")
     wheel = wheel_index.add("external-pkg", "1.0", ["local-lib<2"])

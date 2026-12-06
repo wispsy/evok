@@ -19,7 +19,7 @@ per case. The fixture wheel contains 128 generated Python modules and is
 | Reuse the completed environment | 0.41 ms | 0.32–0.54 ms |
 
 ```sh
-uv run python scripts/benchmark_install.py --samples 20
+PYTHONPATH=src:packages/evok-build/src uv run --no-project python scripts/benchmark_install.py --samples 20
 ```
 
 The benchmark times `execute_install()` in one Python process. Each sample
