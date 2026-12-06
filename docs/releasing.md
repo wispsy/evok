@@ -8,9 +8,14 @@ code needed to build a wheel offline.
 Evok 0.5.1 fixes repeated base dependency declarations in standalone and
 workspace locks. Existing 0.4 and 0.5.0 locks remain usable.
 
+Evok 0.6.0 adds portable single-target locks, extras, hash-pinned direct wheels,
+dependency conflict chains, and environment verification and repair. The
+Evok-managed development matrix uses committed wheel snapshots. The installed
+artifact matrix independently verifies the build with uv and pip.
+
 ```sh
 uv build --offline --no-sources . --out-dir dist
-uv run --no-project python scripts/check_release.py dist --tag v0.5.1
+uv run --no-project python scripts/check_release.py dist --tag v0.6.0
 uv run --no-project python scripts/qualify.py dist
 uv run --no-project python scripts/qualify_native.py dist
 ```
@@ -21,6 +26,8 @@ the behavioral suite and both installed CLI entry points, and checks
 dependency consistency. Platform and interpreter CI must pass before merging
 the release preparation. The native qualification also installs a pinned
 platform wheel through the candidate Evok CLI and imports its compiled module.
+To repeat the offline pip check from CI, build `packages/evok-build` into
+`dist-backend`, then run `python scripts/qualify_pip.py dist dist-backend`.
 
 Publish through `release.yaml`, environment `pypi`. The workflow uploads the same
 qualified files and retains SHA256/byte-size receipts. Verify actual PyPI bytes

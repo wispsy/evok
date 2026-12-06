@@ -152,6 +152,8 @@ from their checked-in backend through PEP 517 `backend-path`.
   dependencies through Evok, replays committed dependency snapshots on the
   Python 3.12–3.14 CI matrix, and coordinates both workspace builds. Retain uv
   for interpreter provisioning and uv and pip for independent artifact checks.
+- [REL-19](https://github.com/wispsy/evok/issues/69) qualifies the 0.6.0 wheel,
+  sdist, native installation, and Evok-managed development matrix.
 
 ## Evok 0.7 programmable build infrastructure
 
