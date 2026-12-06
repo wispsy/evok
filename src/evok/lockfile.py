@@ -267,12 +267,18 @@ def plan_lock(
     index_url: str = "https://pypi.org/simple/",
     groups: tuple[str, ...] = (),
     target: ResolutionTarget | None = None,
+    snapshot: Lockfile | None = None,
 ) -> Lockfile:
     """Resolve once and record the exact installable artifacts without writing a file."""
     groups = normalize_groups(groups)
     context = TargetContext(target or ResolutionTarget.current())
     inputs = InstallInputs.load(project, groups, context)
-    plan = _resolve_install(inputs, index_url, context)
+    plan = _resolve_install(
+        inputs,
+        snapshot.index_url if snapshot else index_url,
+        context,
+        locked_wheels=snapshot.wheels if snapshot else None,
+    )
     return Lockfile(
         inputs.requirements,
         inputs.project.metadata.requires_python,

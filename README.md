@@ -61,15 +61,22 @@ pip install evok
 
 #### Option 3: Source checkout
 
-From the repository root, bootstrap both packages as editable workspace projects
-and install the test tools.
+From the repository root, use Python 3.12–3.14 to bootstrap both packages as
+editable workspace projects and install the development tools.
 
 ```sh
-PYTHONPATH=src:packages/evok-build/src python3 -m evok install --group test
+PYTHONPATH=src:packages/evok-build/src python3 -m evok install --group dev
+.evok/venv/bin/ev sync
+.evok/venv/bin/ruff check .
+.evok/venv/bin/python -m pytest --cov=evok
 .evok/venv/bin/ev workspace graph --build
 .evok/venv/bin/ev build --workspace
-.evok/venv/bin/python -m pytest
 ```
+
+Linux x86-64 CI uses the pinned external wheels under `.github/locks/`.
+Refresh these selections with `PYTHONPATH=src:packages/evok-build/src python3
+scripts/refresh_ci_locks.py` when updating development dependencies. uv and
+pip also install the built distributions in independent qualification jobs.
 
 Use [the workspace CLI guide](docs/cli.md#ev-workspace-graph-directory) to
 declare members in another repository.

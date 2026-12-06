@@ -218,6 +218,12 @@ If installation stops between writing the lock and activating the environment,
 `ev sync` finishes the switch when the prepared environment still verifies.
 Otherwise it restores the previous lock and environment selection.
 
+Use `ev install --locked-wheels path/to/snapshot.lock` to resolve the current
+project and local workspace members using the snapshot's exact external
+wheels. Evok checks those wheels for the active target and reads their
+metadata from the verified archives. A dependency missing from the snapshot
+fails resolution.
+
 ### `ev lock [directory]` and `ev sync [directory]`
 
 `ev lock` resolves and writes `evok.lock` with the selected wheel URLs, wheel
