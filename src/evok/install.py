@@ -21,7 +21,7 @@ from evok.project_files import project_mutex
 from evok.resolver import Candidate, InMemoryProvider, Resolver
 from evok.targets import ResolutionTarget, TargetContext
 from evok.wheel_install import execute_wheel_install, plan_wheel_install
-from evok.workspace import Workspace, workspace_builder
+from evok.workspace import Workspace, check_workspace_sources, workspace_builder
 
 
 @dataclass(frozen=True)
@@ -75,6 +75,7 @@ class InstallInputs:
         if workspace is None:
             if not isinstance(project, Project):
                 project = Project.load(project)
+            check_workspace_sources(project, {})
             _check_python(project, context)
             return cls(project, project_requirements(project, groups))
 

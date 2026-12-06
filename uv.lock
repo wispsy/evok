@@ -2,12 +2,6 @@ version = 1
 revision = 5
 requires-python = ">=3.12"
 
-[manifest]
-members = [
-    "evok",
-    "evok-build",
-]
-
 [[package]]
 name = "colorama"
 version = "0.4.6"
@@ -148,7 +142,7 @@ test = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "evok-build", editable = "packages/evok-build" }]
+requires-dist = [{ name = "evok-build", specifier = ">=0.1.0,<0.2.0" }]
 
 [package.metadata.requires-dev]
 dev = [
@@ -163,8 +157,12 @@ test = [
 
 [[package]]
 name = "evok-build"
-version = "0.1.1"
-source = { editable = "packages/evok-build" }
+version = "0.1.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/7f/18/5c7f1774dd8e1b43dce1f1a263deb7a8659caa11d14a79601eec7e770bd7/evok_build-0.1.0.tar.gz", hash = "sha256:e576ca442acba9e8fde91d708331d9c2563b7d894f48c6987add8eec4c2b8cc8", size = 12687, upload-time = "2026-12-06T00:05:24.502Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/6c/57/4c9707fe7157724727379e5aa32f1189ef6dce11e3d26356006482546f81/evok_build-0.1.0-py3-none-any.whl", hash = "sha256:506b685e9caa7e9eaf85611028c0d8063d5e5d525186006fe8644f1b53dd491b", size = 15227, upload-time = "2026-12-06T00:05:23.311Z" },
+]
 
 [[package]]
 name = "iniconfig"

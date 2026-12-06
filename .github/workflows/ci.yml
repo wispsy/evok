@@ -9,6 +9,8 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    env:
+      PYTHONPATH: src:packages/evok-build/src
     strategy:
       fail-fast: false
       matrix:
@@ -27,13 +29,13 @@ jobs:
         run: uv python install ${{ matrix.python-version }}
 
       - name: Install dependencies
-        run: uv sync --python ${{ matrix.python-version }}
+        run: uv sync --locked --only-group dev --python ${{ matrix.python-version }}
 
       - name: Run Ruff Linter & Formatter Check
-        run: uv run ruff check .
+        run: uv run --no-sync ruff check .
 
       - name: Run Pytest with Coverage
-        run: uv run pytest --cov=evok --cov-report=term-missing
+        run: uv run --no-sync pytest --cov=evok --cov-report=term-missing
 
   installed:
     name: Installed artifacts (${{ matrix.os }}, Python ${{ matrix.python }})

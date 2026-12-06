@@ -22,7 +22,14 @@ Declare workspace members in the root `pyproject.toml`. An existing
 ```toml
 [tool.evok.workspace]
 members = ["packages/*"]
+
+[tool.evok.sources]
+local-library = { workspace = true }
 ```
+
+Workspace members automatically supply matching dependencies. A
+`tool.evok.sources` entry explicitly requires a named member to exist in the
+workspace. Evok validates source declarations before consulting the index.
 
 Members need distinct distribution names, static versions, and their own
 `pyproject.toml` files. Local edges use ordinary package requirements such as
