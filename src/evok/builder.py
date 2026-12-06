@@ -8,12 +8,16 @@ Implements:
 
 from __future__ import annotations
 
+import shutil
+import tempfile
 import zipapp
+from dataclasses import replace
 from pathlib import Path
 
-from evok_build import Builder
+from evok_build import BuildArtifact, Builder, BuildPlan
 
 from evok.project import Project
+from evok.workspace import Workspace, workspace_builder
 
 
 def load_project_metadata(project_dir: Path | str) -> dict[str, str | list[str]]:
@@ -43,6 +47,33 @@ def build_sdist(project_dir: Path | str, dist_dir: Path | str | None = None) -> 
     """Build a source distribution from project_dir."""
     builder = Builder(project_dir)
     return builder.execute(builder.plan("sdist"), dist_dir).path
+
+
+def plan_workspace_build(
+    workspace: Workspace, packages: tuple[str, ...] = ()
+) -> tuple[tuple[Builder, BuildPlan], ...]:
+    """Plan pure-Python distribution pairs in workspace dependency order."""
+    graph = workspace.graph(include_build=True)
+    plans = []
+    for name in graph.order(packages):
+        builder = workspace_builder(workspace.projects[name])
+        plans.extend((builder, builder.plan(target)) for target in ("wheel", "sdist"))
+    return tuple(plans)
+
+
+def execute_workspace_build(
+    plans: tuple[tuple[Builder, BuildPlan], ...], dist: Path
+) -> tuple[BuildArtifact, ...]:
+    """Publish artifacts to the output directory after all builds succeed."""
+    with tempfile.TemporaryDirectory(prefix="evok-build-") as staging:
+        artifacts = [builder.execute(plan, staging) for builder, plan in plans]
+        dist.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".evok-build-", dir=dist) as landing:
+            paths = [Path(shutil.copy2(artifact.path, landing)) for artifact in artifacts]
+            return tuple(
+                replace(artifact, path=path.replace(dist / path.name))
+                for artifact, path in zip(artifacts, paths, strict=True)
+            )
 
 
 def build_zipapp(

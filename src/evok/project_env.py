@@ -125,10 +125,9 @@ class ProjectEnvironments:
         activation.replace(self.link)
         return path
 
-    def _complete(self, path: Path, identity: str) -> Path:
+    def _complete(self, path: Path, identity: str) -> None:
         receipt = json.dumps({"identity": identity, "created": time.time()}).encode()
         replace_project_file(path / _RECEIPT, receipt)
-        return self._activate(path)
 
     def activate(self, name: str) -> Path:
         with project_mutex(self.root):

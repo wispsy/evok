@@ -1,4 +1,4 @@
-"""Plan and install a project's base dependencies into an isolated environment."""
+"""Plan and install project and workspace dependencies into isolated environments."""
 
 from __future__ import annotations
 
@@ -9,18 +9,97 @@ import shutil
 import sys
 import tempfile
 import venv
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from evok.dependency_groups import project_requirements
+from evok.dependency_groups import group_requirements, project_requirements
 from evok.index import PyPIProvider, WheelCandidate, WheelFile
 from evok.metadata import PyPISimpleClient
 from evok.pep440 import SpecifierSet
 from evok.project import Project
 from evok.project_env import ProjectEnvironments
 from evok.project_files import project_mutex
-from evok.resolver import Resolver
+from evok.resolver import Candidate, InMemoryProvider, Resolver
 from evok.wheel_install import execute_wheel_install, plan_wheel_install
+from evok.workspace import Workspace, workspace_builder
+
+
+@dataclass(frozen=True)
+class EditableProject:
+    """A local project's portable path and install inputs for the lockfile."""
+
+    name: str
+    path: str
+    sha256: str
+
+    @classmethod
+    def inspect(cls, name: str, root: Path, project: Project) -> EditableProject:
+        relative = project.root.relative_to(root)
+        builder = workspace_builder(project)
+        paths = {entry.path for entry in builder.plan("editable").files}
+        paths.add(Path("pyproject.toml"))
+        readme = project.config["project"].get("readme")
+        if isinstance(readme, Mapping):
+            readme = readme.get("file")
+        if readme is not None:
+            paths.add(Path(readme))
+        files = []
+        for path in sorted(paths):
+            source = project.root / path
+            files.append(
+                (
+                    path.as_posix(),
+                    source.stat().st_mode & 0o111,
+                    hashlib.sha256(source.read_bytes()).hexdigest(),
+                )
+            )
+        digest = hashlib.sha256(json.dumps(files).encode()).hexdigest()
+        return cls(name, relative.as_posix(), digest)
+
+
+@dataclass(frozen=True)
+class InstallInputs:
+    project: Project
+    requirements: tuple[str, ...]
+    locals: tuple[tuple[EditableProject, Project], ...] = ()
+
+    @property
+    def editables(self) -> tuple[EditableProject, ...]:
+        return tuple(editable for editable, _ in self.locals)
+
+    @classmethod
+    def load(cls, project: Project | Path | str, groups: tuple[str, ...]) -> InstallInputs:
+        workspace = Workspace.discover(project.root if isinstance(project, Project) else project)
+        if workspace is None:
+            if not isinstance(project, Project):
+                project = Project.load(project)
+            _check_python(project)
+            return cls(project, project_requirements(project, groups))
+
+        requirements = group_requirements(workspace.root_project, groups)
+        local = []
+        for name in workspace.graph().order():
+            member = workspace.projects[name]
+            _check_python(member)
+            requirements += project_requirements(member)
+            local.append((EditableProject.inspect(name, workspace.root, member), member))
+        return cls(workspace.root_project, requirements, tuple(local))
+
+
+class _LocalProvider:
+    def __init__(self, index: PyPIProvider, inputs: InstallInputs):
+        self.index = index
+        self.local = InMemoryProvider()
+        self.names = {editable.name for editable, _ in inputs.locals}
+        for editable, project in inputs.locals:
+            assert project.version is not None
+            self.local.add_package(editable.name, project.version)
+
+    def get_candidates(self, package_name: str) -> list[Candidate]:
+        if package_name in self.names:
+            return self.local.get_candidates(package_name)
+        return self.index.get_candidates(package_name)
 
 
 @dataclass(frozen=True)
@@ -31,6 +110,7 @@ class InstallPlan:
     index_url: str
     python: Path
     wheels: tuple[WheelFile, ...]
+    editables: tuple[EditableProject, ...] = ()
 
     @property
     def environment(self) -> Path:
@@ -48,6 +128,8 @@ class InstallPlan:
                 (wheel.filename, wheel.sha256, wheel.metadata_sha256 or "") for wheel in self.wheels
             ),
         }
+        if self.editables:
+            inputs["editables"] = [(item.name, item.path, item.sha256) for item in self.editables]
         return hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
 
 
@@ -58,29 +140,42 @@ def plan_install(
     groups: tuple[str, ...] = (),
 ) -> InstallPlan:
     """Resolve a project's static dependencies without writing to the project."""
-    if not isinstance(project, Project):
-        project = Project.load(project)
-    requirements = project_requirements(project, groups)
+    return _resolve_install(InstallInputs.load(project, groups), index_url)
+
+
+def _check_python(project: Project) -> None:
     requires_python = project.metadata.requires_python
     if requires_python and not SpecifierSet(requires_python).contains(
         platform.python_version(), prereleases=True
     ):
-        raise ValueError(f"Project requires Python {requires_python}")
+        raise ValueError(f"{project.name or 'Project'} requires Python {requires_python}")
+
+
+def _resolve_install(inputs: InstallInputs, index_url: str) -> InstallPlan:
     provider = PyPIProvider(index_url)
-    graph = Resolver(provider).resolve(list(requirements))
+    graph = Resolver(_LocalProvider(provider, inputs)).resolve(list(inputs.requirements))
+    local_names = {editable.name for editable in inputs.editables}
     wheels = []
-    for _, candidate in sorted(graph.packages.items()):
+    for name, candidate in sorted(graph.packages.items()):
+        if name in local_names:
+            continue
         if not isinstance(candidate, WheelCandidate):
             raise TypeError(f"No wheel selected for {candidate}")
         wheels.append(candidate.wheel)
-    return InstallPlan(project.root, provider.client.index_url, Path(sys.executable), tuple(wheels))
+    return InstallPlan(
+        inputs.project.root,
+        provider.client.index_url,
+        Path(sys.executable),
+        tuple(wheels),
+        inputs.editables,
+    )
 
 
 def execute_install(plan: InstallPlan) -> Path:
     """Reuse a completed environment or install the verified wheels offline."""
     store = ProjectEnvironments(plan.project_root)
     with project_mutex(store.root):
-        _provision(plan, store)
+        store._activate(_provision(plan, store))
     return plan.environment
 
 
@@ -91,7 +186,7 @@ def _provision(plan: InstallPlan, store: ProjectEnvironments) -> Path:
     identity = plan.identity
     for environment in store.installed():
         if environment.identity == identity:
-            return store._activate(environment.path)
+            return environment.path
 
     state = store.state
     client = PyPISimpleClient(plan.index_url)
@@ -108,7 +203,21 @@ def _provision(plan: InstallPlan, store: ProjectEnvironments) -> Path:
             content = wheel.download(client)
             install = plan_wheel_install(environment, wheel.filename, content)
             execute_wheel_install(install, content)
-        return store._complete(environment, identity)
-    finally:
-        if not store.link.is_symlink() or store.link.readlink() != Path(environment.name):
-            shutil.rmtree(environment)
+        for editable in plan.editables:
+            project = Project.load(store.root / editable.path)
+            if EditableProject.inspect(editable.name, store.root, project) != editable:
+                raise ValueError(f"Editable project changed before installation: {editable.name}")
+            builder = workspace_builder(project)
+            with tempfile.TemporaryDirectory(prefix="evok-editable-") as directory:
+                artifact = builder.execute(builder.plan("editable"), directory)
+                content = artifact.path.read_bytes()
+            current = EditableProject.inspect(editable.name, store.root, Project.load(project.root))
+            if current != editable:
+                raise ValueError(f"Editable project changed during installation: {editable.name}")
+            install = plan_wheel_install(environment, artifact.path.name, content)
+            execute_wheel_install(install, content)
+        store._complete(environment, identity)
+        return environment
+    except BaseException:
+        shutil.rmtree(environment)
+        raise
