@@ -95,6 +95,7 @@ class WheelCandidate(Candidate):
     _client: PyPISimpleClient
     _context: TargetContext
     raw_requirements: tuple[str, ...] = ()
+    use_archive: bool = False
 
     def requirements_for(self, extras: frozenset[str], applies: MarkerCheck) -> list[Requirement]:
         dependencies = []
@@ -110,7 +111,11 @@ class WheelCandidate(Candidate):
 
     @cached_property
     def _resolved(self) -> WheelCandidate:
-        raw = self.wheel.read_metadata(self._client)
+        raw = (
+            _wheel_metadata(self.wheel.download(self._client))
+            if self.use_archive
+            else self.wheel.read_metadata(self._client)
+        )
         metadata = parse_metadata_bytes(raw)
         if (
             canonical_name(metadata.name) != self.name
@@ -138,7 +143,11 @@ class PyPIProvider:
     """Expose indexed compatible wheels to Evok's backtracking resolver."""
 
     def __init__(
-        self, index_url: str = "https://pypi.org/simple/", *, context: TargetContext | None = None
+        self,
+        index_url: str = "https://pypi.org/simple/",
+        *,
+        context: TargetContext | None = None,
+        locked_wheels: tuple[WheelFile, ...] | None = None,
     ) -> None:
         self.client = PyPISimpleClient(index_url)
         self.context = context or TargetContext(ResolutionTarget.current())
@@ -146,11 +155,42 @@ class PyPIProvider:
         self._packages: dict[str, list[Candidate]] = {}
         self._direct: dict[tuple[str, str], Candidate] = {}
 
+        self._locked: dict[str, WheelFile] | None = None
+        if locked_wheels is not None:
+            self._locked = {}
+            for wheel in locked_wheels:
+                parsed = WheelName.parse(wheel.filename)
+                if parsed is None:
+                    raise ValueError(f"Invalid locked wheel filename: {wheel.filename}")
+                name = canonical_name(parsed.distribution)
+                if name in self._locked:
+                    raise ValueError(f"Duplicate locked wheels for {name}")
+                self._locked[name] = wheel
+
     def get_candidates(self, package_name: str) -> list[Candidate]:
         name = canonical_name(package_name)
         if name not in self._packages:
-            self._packages[name] = self._fetch_candidates(name)
+            if self._locked is None:
+                self._packages[name] = self._fetch_candidates(name)
+            else:
+                candidate = self._locked_candidate(name, self._locked.get(name))
+                self._packages[name] = [candidate] if candidate else []
         return self._packages[name]
+
+    def _locked_candidate(self, name: str, wheel: WheelFile | None) -> Candidate | None:
+        if wheel is None or wheel.direct:
+            return None
+        parsed = WheelName.parse(wheel.filename)
+        if parsed is None or self.host.preference(parsed.tags) is None:
+            return None
+        return WheelCandidate(
+            name,
+            BitPackedVersion(parsed.version),
+            wheel=wheel,
+            _client=self.client,
+            _context=self.context,
+            use_archive=True,
+        )
 
     def get_direct_candidate(self, name: str, reference: str) -> Candidate:
         key = (name, reference)
@@ -178,6 +218,13 @@ class PyPIProvider:
                     f"Direct wheel is incompatible with the name or target for {name}"
                 )
             wheel = WheelFile(filename, url, digest[1].lower(), direct=True)
+            if self._locked is not None:
+                locked = self._locked.get(name)
+                if locked is None or replace(locked, metadata_sha256=None) != wheel:
+                    raise CandidateUnavailable(
+                        f"Direct wheel for {name} is absent from the snapshot"
+                    )
+                wheel = locked
             self._direct[key] = WheelCandidate(
                 name,
                 BitPackedVersion(wheel_name.version),

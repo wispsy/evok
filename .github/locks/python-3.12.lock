@@ -1,0 +1,157 @@
+{
+  "index": "https://pypi.org/simple/",
+  "project": {
+    "dependencies": [
+      "pytest>=9.2.0",
+      "ruff>=0.17.4",
+      "pytest-cov>=7.1.0",
+      "evok-build>=0.1.0,<0.2.0"
+    ],
+    "groups": [
+      "dev"
+    ],
+    "requires-python": ">=3.12"
+  },
+  "target": {
+    "markers": [
+      [
+        "extra == \"dev\"",
+        "",
+        false
+      ],
+      [
+        "extra == 'testing'",
+        "",
+        false
+      ],
+      [
+        "extra == 'windows-terminal'",
+        "",
+        false
+      ],
+      [
+        "python_version < \"3.11\"",
+        "",
+        false
+      ],
+      [
+        "python_version < \"3.11\" and extra == \"dev\"",
+        "",
+        false
+      ],
+      [
+        "sys_platform == \"win32\"",
+        "",
+        false
+      ]
+    ],
+    "python": [
+      [
+        "!=3.0.*,!=3.1.*,!=3.2.*,!=3.3.*,>=2.7",
+        true
+      ],
+      [
+        ">=2.7, !=3.0.*, !=3.1.*, !=3.2.*, !=3.3.*",
+        true
+      ],
+      [
+        ">=2.7, !=3.0.*, !=3.1.*, !=3.2.*, !=3.3.*, !=3.4.*",
+        true
+      ],
+      [
+        ">=3.10",
+        true
+      ],
+      [
+        ">=3.11",
+        true
+      ],
+      [
+        ">=3.12",
+        true
+      ],
+      [
+        ">=3.5",
+        true
+      ],
+      [
+        ">=3.6",
+        true
+      ],
+      [
+        ">=3.7",
+        true
+      ],
+      [
+        ">=3.8",
+        true
+      ],
+      [
+        ">=3.9",
+        true
+      ]
+    ],
+    "target": {
+      "architecture": "x86_64",
+      "debug": false,
+      "free_threaded": false,
+      "implementation": "cpython",
+      "platform": "linux",
+      "platform_build": null,
+      "platform_release": null,
+      "platform_version": "2.28",
+      "python": "3.12"
+    }
+  },
+  "version": 3,
+  "wheels": [
+    {
+      "filename": "coverage-7.18.0-cp312-cp312-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl",
+      "metadata_sha256": "ee7dccda8ab02eabee8d67716de3043a8845083d12c5cd89d7d83315a2c4d23e",
+      "sha256": "d1a1a25e4b1090df14e09d75f6d9d72540533861ddc1c42e496aa00a92a49155",
+      "url": "https://files.pythonhosted.org/packages/38/06/14603f50a8424cbb276163059b1de82159e50843f487ce322fc65b2ceed9/coverage-7.18.0-cp312-cp312-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl"
+    },
+    {
+      "filename": "iniconfig-2.3.1-py3-none-any.whl",
+      "metadata_sha256": "47c2c35d936f5c649d8074c6464719a42966a67b5cebad01e3e5784cf090cfb6",
+      "sha256": "9121e2c1fdb355232495be3194c8dfe87ccc2d5dee45947b78e68f499790d7a7",
+      "url": "https://files.pythonhosted.org/packages/56/43/4ca9e49d27a1fcf6bece6f6aec0ea46bb9112489b93d4b688fb415457bdb/iniconfig-2.3.1-py3-none-any.whl"
+    },
+    {
+      "filename": "packaging-26.4-py3-none-any.whl",
+      "metadata_sha256": "f2fe7a3440ed0e67f703ec9cf0275c9f9b27be0eae3844258606caa7b0c56d62",
+      "sha256": "81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2",
+      "url": "https://files.pythonhosted.org/packages/ba/7b/5504f91c9c2733f693d7759e50ede5d27119d4da7e5836c46d3b5ff81d56/packaging-26.4-py3-none-any.whl"
+    },
+    {
+      "filename": "pluggy-1.7.0-py3-none-any.whl",
+      "metadata_sha256": "20ac8237e37f1d6e7e75500cd663015177ba80c1a1a595ff6bae18a539ff8a2c",
+      "sha256": "7dd7b0d8832ba3cb632c306926ded123429211b83641b35dc5c41ad2d34f9bec",
+      "url": "https://files.pythonhosted.org/packages/40/9e/2b38731e0fc536806f16490e1a12d7f0dc2a1235aa8cc07bcc75416a7daa/pluggy-1.7.0-py3-none-any.whl"
+    },
+    {
+      "filename": "pygments-2.21.0-py3-none-any.whl",
+      "metadata_sha256": "1dde075570136774c706bf0009183a793fe0ee262e4a5590cc6eff8453eedd43",
+      "sha256": "2363c69b61c4a97c838da3b130dcd6468f4848992b21a82f2a63ec34377137d9",
+      "url": "https://files.pythonhosted.org/packages/71/46/17f022dd3e953bf20a04a028a21ec746d942f8d2af30fa0f124fa0e6a684/pygments-2.21.0-py3-none-any.whl"
+    },
+    {
+      "filename": "pytest-9.2.0-py3-none-any.whl",
+      "metadata_sha256": "006823d1759e40b4546ff4296945eda3f0692e799f724bb235edd0512d42eead",
+      "sha256": "07acdcf88ec174f907dc01af70bf52d49b014bbab03faeeade31c96b18c2e588",
+      "url": "https://files.pythonhosted.org/packages/51/39/1f5d8c8877a0fa327db959c19341d4be61660de1ab6b7391f9eb805bcd67/pytest-9.2.0-py3-none-any.whl"
+    },
+    {
+      "filename": "pytest_cov-7.1.0-py3-none-any.whl",
+      "metadata_sha256": "d670e42439ea5a87c46d5659cfcbf64e29aaf7da3aca69dc03eecdafe7e4894c",
+      "sha256": "a0461110b7865f9a271aa1b51e516c9a95de9d696734a2f71e3e78f46e1d4678",
+      "url": "https://files.pythonhosted.org/packages/9d/7a/d968e294073affff457b041c2be9868a40c1c71f4a35fcc1e45e5493067b/pytest_cov-7.1.0-py3-none-any.whl"
+    },
+    {
+      "filename": "ruff-0.17.6-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+      "metadata_sha256": "1c69fd41fc379184e6a05c90249589cf7289fb6548219aba2ea5a53594bcdad8",
+      "sha256": "aa3b08254a732acba246891089a152c47c5733dc36b8ecb76ce8602f8326e5e4",
+      "url": "https://files.pythonhosted.org/packages/be/48/3df7d81249fd69ee6a49519b149fb5d11e13118fd7d0e8d65329a237087b/ruff-0.17.6-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"
+    }
+  ]
+}

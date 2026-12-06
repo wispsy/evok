@@ -170,3 +170,17 @@ def test_direct_wheel_provenance_is_locked_and_installed(wheel_index, tmp_path):
         "archive_info": {"hashes": {"sha256": digest}},
     }
     assert not any("/simple/" in request for request in wheel_index.requests)
+
+
+def test_install_from_locked_wheels_replays_artifact_without_index_queries(wheel_index, tmp_path):
+    url = wheel_index.add("example", "1.0")
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname="consumer"\ndependencies=["example"]\n'
+    )
+    snapshot = tmp_path / "ci.lock"
+    snapshot.write_text(plan_lock(tmp_path, index_url=wheel_index.url).to_json())
+    wheel_index.add("example", "2.0")
+    wheel_index.requests.clear()
+    assert main(["install", str(tmp_path), "--locked-wheels", str(snapshot)]) == 0
+    assert plan_sync(tmp_path).wheels[0].url == url
+    assert wheel_index.requests == [url]

@@ -29,13 +29,18 @@ jobs:
         run: uv python install ${{ matrix.python-version }}
 
       - name: Install dependencies
-        run: uv sync --locked --only-group dev --python ${{ matrix.python-version }}
+        run: >-
+          uv run --no-project --python ${{ matrix.python-version }} python -m evok install
+          --group dev --locked-wheels .github/locks/python-${{ matrix.python-version }}.lock
+
+      - name: Replay the workspace lock
+        run: .evok/venv/bin/ev sync
 
       - name: Run Ruff Linter & Formatter Check
-        run: uv run --no-sync ruff check .
+        run: .evok/venv/bin/ruff check .
 
       - name: Run Pytest with Coverage
-        run: uv run --no-sync pytest --cov=evok --cov-report=term-missing
+        run: .evok/venv/bin/python -m pytest --cov=evok --cov-report=term-missing
 
   installed:
     name: Installed artifacts (${{ matrix.os }}, Python ${{ matrix.python }})
@@ -62,6 +67,7 @@ jobs:
       - run: uv run --no-project python scripts/check_release.py dist --tag v0.5.1
       - run: uv run --no-project python scripts/check_release.py dist-backend --distribution evok-build --tag evok-build-v0.1.1
       - run: uv run --no-project python scripts/qualify.py dist --backend-directory dist-backend
+      - run: uv run --no-project python scripts/qualify_pip.py dist dist-backend
       - run: uv run --no-project python scripts/qualify_native.py dist
       - run: uv run --no-project python scripts/qualify_build.py dist-backend
 
@@ -79,7 +85,9 @@ jobs:
       - name: Bootstrap local editable projects and test tooling
         env:
           PYTHONPATH: src:packages/evok-build/src
-        run: uv run --no-project python -m evok install --group test
+        run: >-
+          uv run --no-project --python 3.12 python -m evok install
+          --group test --locked-wheels .github/locks/python-3.12.lock
       - name: Replay the workspace lock from the backend member
         run: |
           .evok/venv/bin/ev sync packages/evok-build

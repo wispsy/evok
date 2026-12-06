@@ -165,8 +165,13 @@ def _check_python(project: Project, context: TargetContext) -> None:
         raise ValueError(f"{project.name or 'Project'} requires Python {requires_python}")
 
 
-def _resolve_install(inputs: InstallInputs, index_url: str, context: TargetContext) -> InstallPlan:
-    provider = PyPIProvider(index_url, context=context)
+def _resolve_install(
+    inputs: InstallInputs,
+    index_url: str,
+    context: TargetContext,
+    locked_wheels: tuple[WheelFile, ...] | None = None,
+) -> InstallPlan:
+    provider = PyPIProvider(index_url, context=context, locked_wheels=locked_wheels)
     graph = Resolver(_LocalProvider(provider, inputs), applies=context.applies).resolve(
         list(inputs.requirements)
     )
