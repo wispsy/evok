@@ -29,16 +29,13 @@ jobs:
         run: uv python install ${{ matrix.python-version }}
 
       - name: Install dependencies
-        run: python -m evok install --group dev
-
-      - name: Replay the workspace lock
-        run: .evok/venv/bin/ev sync
+        run: uv sync --locked --only-group dev --python ${{ matrix.python-version }}
 
       - name: Run Ruff Linter & Formatter Check
-        run: .evok/venv/bin/ruff check .
+        run: uv run --no-sync ruff check .
 
       - name: Run Pytest with Coverage
-        run: .evok/venv/bin/python -m pytest --cov=evok --cov-report=term-missing
+        run: uv run --no-sync pytest --cov=evok --cov-report=term-missing
 
   installed:
     name: Installed artifacts (${{ matrix.os }}, Python ${{ matrix.python }})
