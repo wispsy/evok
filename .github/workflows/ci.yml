@@ -57,7 +57,7 @@ jobs:
       - run: uv python install ${{ matrix.python }}
       - run: uv build --offline --no-sources packages/evok-build --out-dir dist-backend
       - run: uv build --offline --no-sources . --out-dir dist
-      - run: uv run --no-project python scripts/check_release.py dist --tag v0.5.0
+      - run: uv run --no-project python scripts/check_release.py dist --tag v0.5.1
       - run: uv run --no-project python scripts/check_release.py dist-backend --distribution evok-build --tag evok-build-v0.1.1
       - run: uv run --no-project python scripts/qualify.py dist --backend-directory dist-backend
       - run: uv run --no-project python scripts/qualify_native.py dist
@@ -83,5 +83,5 @@ jobs:
           .evok/venv/bin/ev sync packages/evok-build
           .evok/venv/bin/ev workspace graph packages/evok-build --build
           .evok/venv/bin/ev build --workspace
-          test -f dist/evok-0.5.0-py3-none-any.whl
+          test -f dist/evok-0.5.1-py3-none-any.whl
           test -f dist/evok_build-0.1.1-py3-none-any.whl

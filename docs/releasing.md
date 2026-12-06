@@ -5,9 +5,12 @@ and coordinated builds. Evok and Evok Build use the in-tree Evok Build backend
 through PEP 517's `backend-path`. Their source distributions carry the backend
 code needed to build a wheel offline.
 
+Evok 0.5.1 fixes repeated base dependency declarations in standalone and
+workspace locks. Existing 0.4 and 0.5.0 locks remain usable.
+
 ```sh
 uv build --offline --no-sources . --out-dir dist
-uv run --no-project python scripts/check_release.py dist --tag v0.5.0
+uv run --no-project python scripts/check_release.py dist --tag v0.5.1
 uv run --no-project python scripts/qualify.py dist
 uv run --no-project python scripts/qualify_native.py dist
 ```
