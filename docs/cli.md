@@ -216,8 +216,22 @@ ev sync --dry-run
 ev sync
 ```
 
-The lock records one interpreter and platform marker context. Regenerate it
-after changing project requirements or switching to a different target.
+The lock records one resolution target. By default Evok uses the active
+interpreter and platform. To prepare a lock for another machine, name its
+Python version, OS, architecture, and wheel compatibility floor.
+
+```bash
+ev lock --python 3.14 --platform linux --arch aarch64 --platform-version 2.17
+```
+
+`--platform-version` is the minimum macOS version or glibc version used for
+wheel selection. Omit it to select universal wheels. A major and minor Python
+version such as `3.14` resolves as `3.14.0`. Use an exact version for a target
+where a Python patch release affects dependency selection. Supply
+`--platform-release` or `--platform-build` when a target needs those marker
+values. `ev sync` also checks the selected wheels against the actual host.
+Newer OS versions and Python patch releases can use the lock when the wheel
+tags, ABI, and recorded marker and Python compatibility checks still agree.
 
 ### `ev env`
 

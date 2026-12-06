@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import platform
 import shutil
 import sys
 import tempfile
@@ -16,11 +15,11 @@ from pathlib import Path
 from evok.dependency_groups import group_requirements, project_requirements
 from evok.index import PyPIProvider, WheelCandidate, WheelFile
 from evok.metadata import PyPISimpleClient
-from evok.pep440 import SpecifierSet
 from evok.project import Project
 from evok.project_env import ProjectEnvironments
 from evok.project_files import project_mutex
 from evok.resolver import Candidate, InMemoryProvider, Resolver
+from evok.targets import ResolutionTarget, TargetContext
 from evok.wheel_install import execute_wheel_install, plan_wheel_install
 from evok.workspace import Workspace, workspace_builder
 
@@ -69,19 +68,21 @@ class InstallInputs:
         return tuple(editable for editable, _ in self.locals)
 
     @classmethod
-    def load(cls, project: Project | Path | str, groups: tuple[str, ...]) -> InstallInputs:
+    def load(
+        cls, project: Project | Path | str, groups: tuple[str, ...], context: TargetContext
+    ) -> InstallInputs:
         workspace = Workspace.discover(project.root if isinstance(project, Project) else project)
         if workspace is None:
             if not isinstance(project, Project):
                 project = Project.load(project)
-            _check_python(project)
+            _check_python(project, context)
             return cls(project, project_requirements(project, groups))
 
         requirements = group_requirements(workspace.root_project, groups)
         local = []
-        for name in workspace.graph().order():
+        for name in workspace.graph(applies=context.applies).order():
             member = workspace.projects[name]
-            _check_python(member)
+            _check_python(member, context)
             requirements += project_requirements(member)
             local.append((EditableProject.inspect(name, workspace.root, member), member))
         return cls(workspace.root_project, requirements, tuple(local))
@@ -140,20 +141,21 @@ def plan_install(
     groups: tuple[str, ...] = (),
 ) -> InstallPlan:
     """Resolve a project's static dependencies without writing to the project."""
-    return _resolve_install(InstallInputs.load(project, groups), index_url)
+    context = TargetContext(ResolutionTarget.current())
+    return _resolve_install(InstallInputs.load(project, groups, context), index_url, context)
 
 
-def _check_python(project: Project) -> None:
+def _check_python(project: Project, context: TargetContext) -> None:
     requires_python = project.metadata.requires_python
-    if requires_python and not SpecifierSet(requires_python).contains(
-        platform.python_version(), prereleases=True
-    ):
+    if requires_python and not context.allows_python(requires_python):
         raise ValueError(f"{project.name or 'Project'} requires Python {requires_python}")
 
 
-def _resolve_install(inputs: InstallInputs, index_url: str) -> InstallPlan:
-    provider = PyPIProvider(index_url)
-    graph = Resolver(_LocalProvider(provider, inputs)).resolve(list(inputs.requirements))
+def _resolve_install(inputs: InstallInputs, index_url: str, context: TargetContext) -> InstallPlan:
+    provider = PyPIProvider(index_url, context=context)
+    graph = Resolver(_LocalProvider(provider, inputs), applies=context.applies).resolve(
+        list(inputs.requirements)
+    )
     local_names = {editable.name for editable in inputs.editables}
     wheels = []
     for name, candidate in sorted(graph.packages.items()):

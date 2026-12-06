@@ -1,7 +1,12 @@
 import json
+from dataclasses import replace
+
+import pytest
 
 from evok.cli import main
-from evok.lockfile import LOCK_NAME, Lockfile, plan_sync
+from evok.lockfile import LOCK_NAME, Lockfile, plan_lock, plan_sync
+from evok.markers import marker_environment
+from evok.targets import ResolutionTarget
 
 
 def test_lock_is_deterministic_and_sync_consumes_only_artifacts(wheel_index, tmp_path, capsys):
@@ -21,6 +26,9 @@ def test_lock_is_deterministic_and_sync_consumes_only_artifacts(wheel_index, tmp
     assert lock["project"]["dependencies"] == ["example-pkg"]
     assert plan_sync(tmp_path).wheels[0].url == url
 
+    lock["version"] = 1
+    lock["target"] = marker_environment()
+    lock["project"].pop("groups")
     lock["project"]["dependencies"] *= 2
     path.write_text(json.dumps(lock))
     wheel_index.requests.clear()
@@ -45,7 +53,7 @@ def test_sync_rejects_wrong_target_and_malformed_artifact(wheel_index, tmp_path,
     path = tmp_path / LOCK_NAME
     original = path.read_text()
     wrong = json.loads(original)
-    wrong["target"]["sys_platform"] = "another"
+    wrong["target"]["target"]["architecture"] = "another"
     path.write_text(json.dumps(wrong))
     assert main(["sync", str(tmp_path)]) == 1
     assert "different interpreter or platform" in capsys.readouterr().err
@@ -72,7 +80,7 @@ cycle = [{include-group = "cycle"}]
     args = ["lock", str(tmp_path), "--index-url", wheel_index.url]
     assert main(args) == 0
     path = tmp_path / LOCK_NAME
-    assert json.loads(path.read_text())["version"] == 1
+    assert json.loads(path.read_text())["version"] == 3
     assert main([*args, "--group", "DEV-tools"]) == 0
     lock = Lockfile.from_json(path.read_text())
     assert lock.groups == ("dev-tools",)
@@ -85,3 +93,59 @@ cycle = [{include-group = "cycle"}]
     config.write_text(text.replace('"example-pkg"', '"example-pkg>=2"'))
     assert main(["sync", str(tmp_path), "--dry-run"]) == 1
     assert "stale" in capsys.readouterr().err
+
+
+def test_foreign_target_locks_linux_wheel_and_marker_dependencies(wheel_index, tmp_path):
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname="consumer"\nrequires-python=">=3.12"\n'
+        "dependencies=['example; sys_platform == \"linux\"', "
+        "'unavailable; sys_platform == \"win32\"']\n"
+    )
+    pure = wheel_index.add("example", "1.0", ['leaf; python_version == "3.14"'])
+    native = "example-1.0-cp314-cp314-manylinux_2_17_aarch64.whl"
+    wheel_index.offer(
+        "example", native, wheel_index.responses[pure], **{"requires-python": ">=3.14"}
+    )
+    wheel_index.add("leaf", "1.0")
+
+    assert (
+        main(
+            [
+                "lock",
+                str(tmp_path),
+                "--index-url",
+                wheel_index.url,
+                "--python",
+                "3.14",
+                "--platform",
+                "linux",
+                "--arch",
+                "aarch64",
+                "--platform-version",
+                "2.17",
+            ]
+        )
+        == 0
+    )
+    lock = Lockfile.from_json((tmp_path / LOCK_NAME).read_text())
+    assert [wheel.filename for wheel in lock.wheels] == [native, "leaf-1.0-py3-none-any.whl"]
+    assert all("unavailable" not in request for request in wheel_index.requests)
+
+
+@pytest.mark.parametrize("new_version,compatible", [("99.1", True), ("1.0", False)])
+def test_portable_lock_replay_rechecks_marker_outcomes(
+    wheel_index, tmp_path, monkeypatch, new_version, compatible
+):
+    target = replace(ResolutionTarget.current(), platform_release="99.0")
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname="consumer"\ndependencies=[\'example; platform_release >= "90.0"\']\n'
+    )
+    wheel_index.add("example", "1.0")
+    lock = plan_lock(tmp_path, index_url=wheel_index.url, target=target)
+    actual = marker_environment() | {"platform_release": new_version}
+    monkeypatch.setattr("evok.targets.marker_environment", lambda: actual)
+    if compatible:
+        assert lock.install_plan(tmp_path).wheels == lock.wheels
+    else:
+        with pytest.raises(ValueError, match="marker or Requires-Python outcome changed"):
+            lock.install_plan(tmp_path)

@@ -7,6 +7,7 @@ import os
 import platform
 import re
 import sys
+from collections.abc import Mapping
 
 from evok.pep440 import SpecifierSet
 
@@ -42,9 +43,10 @@ def marker_environment() -> dict[str, str]:
     }
 
 
-def marker_applies(marker: str) -> bool:
-    """Check a dependency marker with no extras selected."""
-    environment = marker_environment()
+def marker_applies(marker: str, environment: Mapping[str, str] | None = None) -> bool:
+    """Check a dependency marker against the supplied or current interpreter."""
+    if environment is None:
+        environment = marker_environment()
     tokens = []
     marker = marker.strip()
     position = 0
@@ -69,7 +71,7 @@ def marker_applies(marker: str) -> bool:
         if token.startswith(("'", '"')):
             return token[1:-1]
         if token not in environment:
-            raise ValueError(f"Unsupported dependency marker variable: {token!r}")
+            raise ValueError(f"Unavailable dependency marker variable: {token!r}")
         return environment[token]
 
     def atom():
