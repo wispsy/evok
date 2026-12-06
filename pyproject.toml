@@ -1,6 +1,6 @@
 [project]
 name = "evok"
-version = "0.4.0"
+version = "0.5.0"
 description = "Programmable Python package management and builds"
 readme = "README.md"
 license = "MIT"
@@ -16,15 +16,16 @@ ev = "evok.cli:main"
 evok = "evok.cli:main"
 
 [build-system]
-requires = ["evok-build==0.1.0"]
+requires = []
 build-backend = "evok_build.backend"
+backend-path = ["packages/evok-build/src"]
 
 [dependency-groups]
-dev = [
+test = [
     "pytest>=9.2.0",
-    "pytest-cov>=7.1.0",
     "ruff>=0.17.4",
 ]
+dev = [{include-group = "test"}, "pytest-cov>=7.1.0"]
 
 [tool.ruff]
 line-length = 100
@@ -46,6 +47,9 @@ source-include = [
     "packages/evok-build/pyproject.toml",
     "packages/evok-build/src/**",
 ]
+
+[tool.evok.workspace]
+members = ["packages/evok-build"]
 
 [tool.uv.workspace]
 members = ["packages/evok-build"]

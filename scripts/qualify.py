@@ -57,7 +57,7 @@ def main():
                     str(python),
                     str(artifact),
                     *backend,
-                    *project["dependency-groups"]["dev"],
+                    *project["dependency-groups"]["test"],
                 ],
                 outside,
             )

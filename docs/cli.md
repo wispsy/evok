@@ -85,6 +85,12 @@ ev build --dry-run
 ev build --zipapp
 ```
 
+Use `ev build --workspace` to build all workspace wheels and source
+distributions into the root's `dist/` directory, or `ev build --package app`
+to build selected projects with their local runtime and build prerequisites.
+Repeat `--package` to select multiple projects. Use `--dist` to choose the
+output directory and `--dry-run` to preview artifact paths and build order.
+
 #### Compile a macOS app
 
 On Apple Silicon, install the application dependencies and Nuitka in the build

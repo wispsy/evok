@@ -9,6 +9,7 @@ wheels/
 
 # Virtual environments & uv
 .venv/
+/evok.lock
 .pytest_cache/
 .ruff_cache/
 .coverage
