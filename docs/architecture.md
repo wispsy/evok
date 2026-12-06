@@ -10,7 +10,9 @@ Evok (`ev`) is a pure-Python package manager, dependency resolver, builder, and 
 universal or supported platform wheels compatible with the active interpreter. When the resolver
 considers a candidate, it reads and verifies the advertised core metadata
 sidecar. If the index supplies no sidecar SHA256, Evok verifies the entire
-wheel and reads its metadata. Requirement markers use the current interpreter.
+wheel and reads its metadata. Resolution evaluates markers and Python
+compatibility against the selected target. Lock replay checks the actual
+interpreter, wheel tags, and recorded compatibility decisions.
 
 `ev install` resolves the project's declared dependencies and writes the
 selected wheel URLs and hashes to `evok.lock` after provisioning succeeds.
@@ -21,8 +23,10 @@ installer verifies wheel RECORD entries, plans scheme placement and launchers,
 and writes an installed RECORD after placing the files. A symlink at
 `.evok/venv` points to the active completed environment. A shared SHA256 cache
 supplies verified archives across projects. Matching inputs reuse an existing
-environment. A provisioning failure preserves any previous lock and active
-environment.
+environment after Evok checks its installed records and files. A provisioning
+failure preserves any previous lock and active environment. A transaction
+record protects the switch if a process stops between writing the lock and
+activating the completed environment.
 
 The lower-level metadata API also exposes ZIP range reads. The unpacked wheel
 cache supports macOS `clonefile`, Linux `FICLONE`, hardlinks, and copies for
