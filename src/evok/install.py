@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from evok.dependency_groups import group_requirements, project_requirements
+from evok.environment_integrity import snapshot, verify
 from evok.index import PyPIProvider, WheelCandidate, WheelFile
 from evok.metadata import PyPISimpleClient
 from evok.project import Project
@@ -187,7 +188,7 @@ def _provision(plan: InstallPlan, store: ProjectEnvironments) -> Path:
     store.active()
     identity = plan.identity
     for environment in store.installed():
-        if environment.identity == identity:
+        if environment.identity == identity and verify(environment.path, environment.integrity):
             return environment.path
 
     state = store.state
@@ -201,10 +202,12 @@ def _provision(plan: InstallPlan, store: ProjectEnvironments) -> Path:
     environment = Path(tempfile.mkdtemp(prefix="env-", dir=state))
     try:
         venv.EnvBuilder(symlinks=True).create(environment)
+        records = []
         for wheel in plan.wheels:
             content = wheel.download(client)
             install = plan_wheel_install(environment, wheel.filename, content)
             execute_wheel_install(install, content)
+            records.append(install.record)
         for editable in plan.editables:
             project = Project.load(store.root / editable.path)
             if EditableProject.inspect(editable.name, store.root, project) != editable:
@@ -218,7 +221,8 @@ def _provision(plan: InstallPlan, store: ProjectEnvironments) -> Path:
                 raise ValueError(f"Editable project changed during installation: {editable.name}")
             install = plan_wheel_install(environment, artifact.path.name, content)
             execute_wheel_install(install, content)
-        store._complete(environment, identity)
+            records.append(install.record)
+        store._complete(environment, identity, snapshot(environment, records))
         return environment
     except BaseException:
         shutil.rmtree(environment)

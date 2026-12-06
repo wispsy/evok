@@ -10,12 +10,13 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from evok.dependency_groups import group_requirements, normalize_groups
+from evok.environment_integrity import verify
 from evok.index import WheelFile
 from evok.install import EditableProject, InstallInputs, InstallPlan, _provision, _resolve_install
 from evok.markers import marker_environment
 from evok.metadata import PyPISimpleClient, _validate_index_url
 from evok.project import Project
-from evok.project_env import ProjectEnvironments, environment_lease
+from evok.project_env import _ENV_NAME, ProjectEnvironments, environment_lease
 from evok.project_files import project_mutex, replace_project_file
 from evok.resolver import canonical_name
 from evok.targets import LockedTarget, ResolutionTarget, TargetContext
@@ -23,6 +24,7 @@ from evok.wheel_tags import HostTags, WheelName
 from evok.workspace import Workspace
 
 LOCK_NAME = "evok.lock"
+_TRANSACTION = ".evok-install-transaction.json"
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 
 
@@ -282,6 +284,7 @@ def environment_root(project: Project | Path | str) -> Path:
 def write_lock(project: Project | Path | str, lock: Lockfile) -> Path:
     root = environment_root(project)
     with project_mutex(root):
+        _recover_transaction(ProjectEnvironments(root))
         lock._check_project(Project.load(root))
         if not isinstance(lock.target, LockedTarget):
             lock._check_host()
@@ -299,7 +302,11 @@ def _write_lock(root: Path, lock: Lockfile) -> Path:
 def plan_sync(project: Project | Path | str = ".") -> InstallPlan:
     """Turn a fresh lock into an install plan without contacting a package index."""
     root = environment_root(project)
-    return _read_lock(root).install_plan(root)
+    with project_mutex(root):
+        transaction = root / ".evok" / _TRANSACTION
+        if transaction.exists() or transaction.is_symlink():
+            raise ValueError("Interrupted installation; run ev sync to recover it")
+        return _read_lock(root).install_plan(root)
 
 
 def _read_lock(root: Path) -> Lockfile:
@@ -310,19 +317,89 @@ def _read_lock(root: Path) -> Lockfile:
     return Lockfile.from_json(text)
 
 
+def _lock_bytes(path: Path) -> bytes | None:
+    if path.is_symlink():
+        raise ValueError(f"Refusing to read a symbolic link at {path}")
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+def _apply_transaction(store: ProjectEnvironments, lock: Lockfile, environment: Path) -> None:
+    lock_path = store.root / LOCK_NAME
+    previous_lock = _lock_bytes(lock_path)
+    if previous_lock == lock.to_json().encode():
+        store._activate(environment)
+        return
+    active = store.active()
+    transaction = store.state / _TRANSACTION
+    contents = {
+        "lock": lock.to_json(),
+        "previous_lock": previous_lock.hex() if previous_lock is not None else None,
+        "environment": environment.name,
+        "previous_environment": active.name if active is not None else None,
+    }
+    replace_project_file(transaction, json.dumps(contents).encode())
+    _write_lock(store.root, lock)
+    store._activate(environment)
+    transaction.unlink()
+
+
+def _recover_transaction(store: ProjectEnvironments) -> None:
+    transaction = store.state / _TRANSACTION
+    data = _lock_bytes(transaction)
+    if data is None:
+        return
+    snapshot = json.loads(data)
+    updated = Lockfile.from_json(snapshot["lock"])
+    destination = snapshot["environment"]
+    previous = snapshot["previous_environment"]
+    if not _ENV_NAME.fullmatch(destination) or (
+        previous is not None and not _ENV_NAME.fullmatch(previous)
+    ):
+        raise ValueError("Invalid environment name in interrupted installation")
+    old = snapshot["previous_lock"]
+    previous_lock = bytes.fromhex(old) if old is not None else None
+    lock_path = store.root / LOCK_NAME
+    current = _lock_bytes(lock_path)
+    if current not in {previous_lock, updated.to_json().encode()}:
+        raise ValueError("evok.lock was changed during an interrupted installation")
+
+    environment = store.state / destination
+    receipt = store._read(environment)
+    if receipt is not None and verify(environment, receipt.integrity):
+        _write_lock(store.root, updated)
+        store._activate(environment)
+    else:
+        if previous_lock is None:
+            lock_path.unlink(missing_ok=True)
+        elif current != previous_lock:
+            replace_project_file(lock_path, previous_lock)
+        if store.active() == environment:
+            previous_path = store.state / previous if previous is not None else None
+            if previous_path is not None and store._can_activate(previous_path):
+                store._switch(previous_path)
+            else:
+                store.link.unlink()
+    transaction.unlink()
+
+
 @contextmanager
 def locked_environment(project: Path | str, *, update: Lockfile | None = None):
     """Prepare and retain the exact environment used while executing a locked plan."""
     store = ProjectEnvironments(environment_root(project))
     with ExitStack() as stack:
         with project_mutex(store.root):
+            _recover_transaction(store)
             if update is None:
                 plan = _read_lock(store.root).install_plan(store.root)
             else:
                 plan = update.install_plan(Project.load(store.root))
             environment = _provision(plan, store)
-            if update is not None:
-                _write_lock(store.root, update)
-            store._activate(environment)
+            if update is None:
+                store._activate(environment)
+            else:
+                _apply_transaction(store, update, environment)
             stack.enter_context(environment_lease(environment))
         yield plan, environment

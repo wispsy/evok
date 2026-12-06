@@ -194,13 +194,18 @@ ev install
 Evok verifies each wheel and installs it with its native wheel installer. It
 places wheel data, generates console and GUI launchers, and records the exact
 installed files. The selected environment becomes active only after
-installation succeeds. An identical plan reuses a completed environment.
+installation succeeds. An identical plan reuses a completed environment after
+checking its installed records and files. Evok provisions a replacement if it
+finds missing or changed files.
 Changed interpreter or wheel inputs create a separate environment under `.evok`.
 The command resolves project dependencies from the index and provisions the
 environment before writing `evok.lock` and activating the environment. If
 provisioning fails, any existing lock and active environment stay in place. Use
 `ev install` to retry resolution and provisioning, or `ev sync` to replay an
 existing lock without resolving again.
+If installation stops between writing the lock and activating the environment,
+`ev sync` finishes the switch when the prepared environment still verifies.
+Otherwise it restores the previous lock and environment selection.
 
 ### `ev lock [directory]` and `ev sync [directory]`
 
