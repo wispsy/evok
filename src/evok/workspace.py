@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
@@ -11,6 +11,7 @@ from types import MappingProxyType
 from evok_build import Builder
 
 from evok.dependency_groups import project_requirements
+from evok.markers import marker_applies
 from evok.pep440 import BitPackedVersion
 from evok.project import Project
 from evok.resolver import Requirement, canonical_name, dependency_name
@@ -137,7 +138,9 @@ class Workspace:
                 return None
         return None
 
-    def graph(self, *, include_build: bool = False) -> WorkspaceGraph:
+    def graph(
+        self, *, include_build: bool = False, applies: Callable[[str], bool] = marker_applies
+    ) -> WorkspaceGraph:
         """Compute local edges for active requirements on this interpreter."""
         edges = {}
         for name, project in self.projects.items():
@@ -149,7 +152,7 @@ class Workspace:
                 dependency = dependency_name(declaration)
                 if dependency not in self.projects:
                     continue
-                requirement = Requirement.for_current_environment(declaration)
+                requirement = Requirement.for_current_environment(declaration, applies=applies)
                 if requirement is None:
                     continue
                 version = self.projects[dependency].version

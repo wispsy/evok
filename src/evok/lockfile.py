@@ -18,6 +18,7 @@ from evok.project import Project
 from evok.project_env import ProjectEnvironments, environment_lease
 from evok.project_files import project_mutex, replace_project_file
 from evok.resolver import canonical_name
+from evok.targets import LockedTarget, ResolutionTarget, TargetContext
 from evok.wheel_tags import HostTags, WheelName
 from evok.workspace import Workspace
 
@@ -31,23 +32,25 @@ class Lockfile:
 
     dependencies: tuple[str, ...]
     requires_python: str | None
-    target: tuple[tuple[str, str], ...]
+    target: LockedTarget | tuple[tuple[str, str], ...]
     index_url: str
     wheels: tuple[WheelFile, ...]
     groups: tuple[str, ...] = ()
     editables: tuple[EditableProject, ...] = ()
 
     def to_json(self) -> str:
+        portable = isinstance(self.target, LockedTarget)
+        version = 3 if portable else 2 if self.editables or self.groups else 1
         return (
             json.dumps(
                 {
-                    "version": 2 if self.editables or self.groups else 1,
+                    "version": version,
                     "project": {
                         "dependencies": list(self.dependencies),
                         "requires-python": self.requires_python,
-                        **({"groups": list(self.groups)} if self.groups or self.editables else {}),
+                        **({"groups": list(self.groups)} if version >= 2 else {}),
                     },
-                    "target": dict(self.target),
+                    "target": asdict(self.target) if portable else dict(self.target),
                     "index": self.index_url,
                     "wheels": [asdict(wheel) for wheel in self.wheels],
                     **(
@@ -68,16 +71,16 @@ class Lockfile:
         if not isinstance(data, dict) or "version" not in data:
             raise ValueError("Invalid Evok lockfile structure")
         version = data.get("version")
-        if type(version) is not int or version not in (1, 2):
+        if type(version) is not int or version not in (1, 2, 3):
             raise ValueError("Unsupported Evok lockfile version")
         keys = {"version", "project", "target", "index", "wheels"}
-        if version == 2 and "editables" in data:
+        if version >= 2 and "editables" in data:
             keys.add("editables")
         if set(data) != keys:
             raise ValueError("Invalid Evok lockfile structure")
         project = data["project"]
         fields = {"dependencies", "requires-python"}
-        if version == 2:
+        if version >= 2:
             fields.add("groups")
         if not isinstance(project, dict) or set(project) != fields:
             raise ValueError("Invalid project metadata in Evok lockfile")
@@ -95,11 +98,7 @@ class Lockfile:
             raise ValueError("Invalid dependency declarations in Evok lockfile")
         if requires_python is not None and not isinstance(requires_python, str):
             raise ValueError("Invalid Python requirement in Evok lockfile")
-        target = data["target"]
-        if not isinstance(target, dict) or any(
-            not isinstance(value, str) for value in target.values()
-        ):
-            raise ValueError("Invalid interpreter target in Evok lockfile")
+        target = _read_target(data["target"], version)
         if not isinstance(data["index"], str) or not isinstance(data["wheels"], list):
             raise TypeError("Invalid index or wheel list in Evok lockfile")
         index_url = PyPISimpleClient(data["index"]).index_url
@@ -155,7 +154,7 @@ class Lockfile:
         return cls(
             tuple(dependencies),
             requires_python,
-            tuple(sorted(target.items())),
+            target,
             index_url,
             tuple(wheels),
             tuple(groups),
@@ -164,16 +163,27 @@ class Lockfile:
 
     def check(self, project: Project) -> None:
         """Check that the lock matches the selected project dependencies and target."""
-        self._check_inputs(InstallInputs.load(project, self.groups))
+        self._check_project(project)
+        self._check_host()
 
-    def _check_inputs(self, inputs: InstallInputs) -> None:
+    def _check_project(self, project: Project) -> None:
+        context = TargetContext(
+            self.target.target
+            if isinstance(self.target, LockedTarget)
+            else ResolutionTarget.current()
+        )
+        inputs = InstallInputs.load(project, self.groups, context)
         if (
             self.requires_python != inputs.project.metadata.requires_python
             or self.editables != inputs.editables
             or not self._matches_requirements(inputs)
         ):
             raise ValueError("evok.lock is stale for this project; run ev lock")
-        if dict(self.target) != marker_environment():
+
+    def _check_host(self) -> None:
+        if isinstance(self.target, LockedTarget):
+            self.target.check_host()
+        elif dict(self.target) != marker_environment():
             raise ValueError("evok.lock targets a different interpreter or platform; run ev lock")
 
     def _matches_requirements(self, inputs: InstallInputs) -> bool:
@@ -197,8 +207,10 @@ class Lockfile:
         return self.dependencies == legacy_requirements
 
     def install_plan(self, project: Project | Path | str) -> InstallPlan:
-        inputs = InstallInputs.load(project, self.groups)
-        self._check_inputs(inputs)
+        root = environment_root(project)
+        if not isinstance(project, Project):
+            project = Project.load(root)
+        self.check(project)
         host = HostTags.current()
         for wheel in self.wheels:
             filename = WheelName.parse(wheel.filename)
@@ -206,9 +218,36 @@ class Lockfile:
                 raise ValueError(
                     f"Locked wheel is incompatible with this interpreter: {wheel.filename}"
                 )
-        return InstallPlan(
-            inputs.project.root, self.index_url, Path(sys.executable), self.wheels, self.editables
-        )
+        return InstallPlan(root, self.index_url, Path(sys.executable), self.wheels, self.editables)
+
+
+def _read_target(value, version: int) -> LockedTarget | tuple[tuple[str, str], ...]:
+    if not isinstance(value, dict):
+        raise TypeError("Invalid interpreter target in Evok lockfile")
+    if version < 3:
+        if any(not isinstance(marker, str) for marker in value.values()):
+            raise ValueError("Invalid interpreter target in Evok lockfile")
+        return tuple(sorted(value.items()))
+    if set(value) != {"target", "markers", "python"} or not isinstance(value["target"], dict):
+        raise ValueError("Invalid portable target in Evok lockfile")
+
+    def checks(items, width):
+        if not isinstance(items, list) or any(
+            not isinstance(item, list)
+            or len(item) != width
+            or any(not isinstance(field, str) for field in item[:-1])
+            or type(item[-1]) is not bool
+            for item in items
+        ):
+            raise ValueError("Invalid portable target checks in Evok lockfile")
+        keys = [tuple(item[:-1]) for item in items]
+        if sorted(set(keys)) != keys:
+            raise ValueError("Unsorted or duplicate portable target checks in Evok lockfile")
+        return tuple(tuple(item) for item in items)
+
+    return LockedTarget(
+        ResolutionTarget(**value["target"]), checks(value["markers"], 3), checks(value["python"], 2)
+    )
 
 
 def plan_lock(
@@ -216,15 +255,17 @@ def plan_lock(
     *,
     index_url: str = "https://pypi.org/simple/",
     groups: tuple[str, ...] = (),
+    target: ResolutionTarget | None = None,
 ) -> Lockfile:
     """Resolve once and record the exact installable artifacts without writing a file."""
     groups = normalize_groups(groups)
-    inputs = InstallInputs.load(project, groups)
-    plan = _resolve_install(inputs, index_url)
+    context = TargetContext(target or ResolutionTarget.current())
+    inputs = InstallInputs.load(project, groups, context)
+    plan = _resolve_install(inputs, index_url, context)
     return Lockfile(
         inputs.requirements,
         inputs.project.metadata.requires_python,
-        tuple(sorted(marker_environment().items())),
+        LockedTarget.from_context(context),
         plan.index_url,
         plan.wheels,
         groups,
@@ -241,7 +282,9 @@ def environment_root(project: Project | Path | str) -> Path:
 def write_lock(project: Project | Path | str, lock: Lockfile) -> Path:
     root = environment_root(project)
     with project_mutex(root):
-        lock.check(Project.load(root))
+        lock._check_project(Project.load(root))
+        if not isinstance(lock.target, LockedTarget):
+            lock._check_host()
         return _write_lock(root, lock)
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Protocol
 
@@ -57,10 +58,12 @@ class Requirement:
         return cls(name=name, specifier=specifier, marker=marker, raw=req_str)
 
     @classmethod
-    def for_current_environment(cls, requirement: str) -> Requirement | None:
+    def for_current_environment(
+        cls, requirement: str, *, applies: Callable[[str], bool] = marker_applies
+    ) -> Requirement | None:
         """Parse an active requirement, ignoring the syntax of inactive dependencies."""
         _, separator, marker = requirement.partition(";")
-        if separator and not marker_applies(marker):
+        if separator and not applies(marker):
             return None
         return cls.parse(requirement)
 
@@ -162,8 +165,14 @@ class CandidateUnavailable(ResolutionError):
 class Resolver:
     """PubGrub-inspired backtracking dependency resolver."""
 
-    def __init__(self, provider: PackageProvider | None = None) -> None:
+    def __init__(
+        self,
+        provider: PackageProvider | None = None,
+        *,
+        applies: Callable[[str], bool] = marker_applies,
+    ) -> None:
         self.provider = provider or InMemoryProvider()
+        self.applies = applies
 
     def resolve(self, root_requirements: list[str | Requirement]) -> ResolutionGraph:
         """Resolve a list of root requirements into a consistent ResolutionGraph."""
@@ -171,9 +180,9 @@ class Resolver:
         constraints: dict[str, list[Requirement]] = {}
         for root in root_requirements:
             if isinstance(root, str):
-                req = Requirement.for_current_environment(root)
+                req = Requirement.for_current_environment(root, applies=self.applies)
             else:
-                req = root if root.marker is None or marker_applies(root.marker) else None
+                req = root if root.marker is None or self.applies(root.marker) else None
             if req is None:
                 continue
             constraints.setdefault(canonical_name(req.name), []).append(req)
@@ -233,7 +242,7 @@ class Resolver:
             conflict = False
 
             for dep in candidate.dependencies:
-                if dep.marker is not None and not marker_applies(dep.marker):
+                if dep.marker is not None and not self.applies(dep.marker):
                     continue
                 dep_name = canonical_name(dep.name)
                 new_constraints.setdefault(dep_name, []).append(dep)

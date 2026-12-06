@@ -345,9 +345,42 @@ def cmd_lock(args: argparse.Namespace) -> int:
 
     from evok.lockfile import plan_lock, write_lock
     from evok.resolver import ResolutionError
+    from evok.targets import ResolutionTarget
 
     try:
-        lock = plan_lock(args.path, index_url=args.index_url, groups=tuple(args.group))
+        target = None
+        if (
+            any(
+                value is not None
+                for value in (
+                    args.python,
+                    args.platform,
+                    args.arch,
+                    args.platform_version,
+                    args.implementation,
+                    args.platform_release,
+                    args.platform_build,
+                )
+            )
+            or args.free_threaded
+            or args.debug
+        ):
+            if not all((args.python, args.platform, args.arch)):
+                raise ValueError("An explicit target requires --python, --platform, and --arch")
+            target = ResolutionTarget(
+                python=args.python,
+                implementation=args.implementation or "cpython",
+                platform=args.platform,
+                architecture=args.arch,
+                platform_version=args.platform_version,
+                free_threaded=args.free_threaded,
+                debug=args.debug,
+                platform_release=args.platform_release,
+                platform_build=args.platform_build,
+            )
+        lock = plan_lock(
+            args.path, index_url=args.index_url, groups=tuple(args.group), target=target
+        )
         if args.dry_run:
             print(lock.to_json(), end="")
         else:
@@ -566,6 +599,16 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_lock.add_argument("--dry-run", action="store_true", help="Print the proposed lockfile")
     p_lock.add_argument("--group", action="append", default=[], help="Include a dependency group")
+
+    p_lock.add_argument("--python", help="Target Python version, e.g. 3.14 or 3.14.2")
+    p_lock.add_argument("--platform", choices=("macos", "linux", "windows"), help="Target OS")
+    p_lock.add_argument("--arch", help="Target architecture, e.g. aarch64")
+    p_lock.add_argument("--platform-version", help="macOS deployment or Linux glibc floor")
+    p_lock.add_argument("--implementation", help="Target Python implementation (default cpython)")
+    p_lock.add_argument("--free-threaded", action="store_true", help="Select the free-threaded ABI")
+    p_lock.add_argument("--debug", action="store_true", help="Select the debug ABI")
+    p_lock.add_argument("--platform-release", help="Value for the platform_release marker")
+    p_lock.add_argument("--platform-build", help="Value for the platform_version marker")
 
     p_sync = subparsers.add_parser("sync", help="Install exact wheels from evok.lock")
     p_sync.add_argument("path", nargs="?", default=".", help="Project directory")

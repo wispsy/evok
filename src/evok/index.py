@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import io
-import platform
 import re
 import zipfile
 from dataclasses import dataclass, replace
@@ -13,9 +12,10 @@ from urllib.parse import urljoin, urlsplit
 
 from evok.artifact_cache import ArtifactCache
 from evok.metadata import PyPISimpleClient, parse_metadata_bytes
-from evok.pep440 import BitPackedVersion, SpecifierSet
+from evok.pep440 import BitPackedVersion
 from evok.resolver import Candidate, CandidateUnavailable, Requirement, canonical_name
-from evok.wheel_tags import HostTags, WheelName
+from evok.targets import ResolutionTarget, TargetContext
+from evok.wheel_tags import WheelName
 
 _METADATA_LIMIT = 2 * 1024**2
 _WHEEL_LIMIT = 64 * 1024**2
@@ -85,6 +85,7 @@ class WheelCandidate(Candidate):
 
     wheel: WheelFile
     _client: PyPISimpleClient
+    _context: TargetContext
 
     @cached_property
     def _resolved(self) -> WheelCandidate:
@@ -95,12 +96,14 @@ class WheelCandidate(Candidate):
             or BitPackedVersion(metadata.version) != self.version
         ):
             raise ValueError(f"Wheel metadata identity differs from {self.wheel.filename}")
-        if metadata.requires_python and not _matches_python(metadata.requires_python):
+        if metadata.requires_python and not self._context.allows_python(metadata.requires_python):
             raise CandidateUnavailable(f"{self} requires Python {metadata.requires_python}")
         dependencies = []
         try:
             for declared in metadata.requires_dist:
-                dependency = Requirement.for_current_environment(declared)
+                dependency = Requirement.for_current_environment(
+                    declared, applies=self._context.applies
+                )
                 if dependency is not None:
                     dependencies.append(dependency)
         except ValueError as error:
@@ -112,16 +115,15 @@ class WheelCandidate(Candidate):
         return self._resolved
 
 
-def _matches_python(specifier: str) -> bool:
-    return SpecifierSet(specifier).contains(platform.python_version(), prereleases=True)
-
-
 class PyPIProvider:
     """Expose indexed compatible wheels to Evok's backtracking resolver."""
 
-    def __init__(self, index_url: str = "https://pypi.org/simple/") -> None:
+    def __init__(
+        self, index_url: str = "https://pypi.org/simple/", *, context: TargetContext | None = None
+    ) -> None:
         self.client = PyPISimpleClient(index_url)
-        self.host = HostTags.current()
+        self.context = context or TargetContext(ResolutionTarget.current())
+        self.host = self.context.target.tags
         self._packages: dict[str, list[Candidate]] = {}
 
     def get_candidates(self, package_name: str) -> list[Candidate]:
@@ -155,7 +157,9 @@ class PyPIProvider:
                 continue
             requires_python = entry.get("requires-python")
             digest = _sha256(entry.get("hashes"))
-            if digest is None or (requires_python and not _matches_python(requires_python)):
+            if digest is None or (
+                requires_python and not self.context.allows_python(requires_python)
+            ):
                 continue
             try:
                 version = BitPackedVersion(wheel_name.version)
@@ -164,7 +168,9 @@ class PyPIProvider:
             url = urlsplit(urljoin(project_url, location))._replace(fragment="").geturl()
             metadata_hashes = entry.get("core-metadata", entry.get("dist-info-metadata"))
             wheel = WheelFile(filename, url, digest, _sha256(metadata_hashes))
-            candidate = WheelCandidate(name, version, wheel=wheel, _client=self.client)
+            candidate = WheelCandidate(
+                name, version, wheel=wheel, _client=self.client, _context=self.context
+            )
             candidates.append((version, preference, wheel_name.build, filename, candidate))
         # The index may list multiple wheels for a release. Keep the preferred build first.
         candidates.sort(key=lambda entry: entry[:-1], reverse=True)

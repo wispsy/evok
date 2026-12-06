@@ -137,7 +137,17 @@ The plan specifies the wheels chosen for the current interpreter.
 `execute_install()` verifies the artifact bytes and switches `.evok/venv` to
 the completed environment once installation succeeds.
 
-`evok.lockfile.plan_lock()` resolves an immutable `Lockfile`.
+`evok.lockfile.plan_lock()` resolves an immutable `Lockfile`. Pass an explicit
+`evok.targets.ResolutionTarget` to resolve for a different interpreter or platform.
+
+```python
+from evok.lockfile import plan_lock
+from evok.targets import ResolutionTarget
+
+target = ResolutionTarget("3.14", "cpython", "linux", "aarch64", platform_version="2.17")
+lock = plan_lock(".", target=target)
+```
+
 `write_lock()` persists it after checking the current project declarations.
 `plan_sync()` loads a fresh lock into an `InstallPlan` without index queries.
 `locked_environment()` provisions and holds the selected environment for the
