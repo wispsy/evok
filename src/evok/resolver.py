@@ -400,7 +400,8 @@ class Resolver:
             if all(req.specifier.contains(candidate.version) for req in requirements)
         ]
         if not candidates:
-            record(name, "no candidate matches the active requirements")
+            requested = ", ".join(map(_constraint_text, requirements))
+            record(name, f"no matching candidate for {requested}")
         return candidates
 
     def _try_candidates(
