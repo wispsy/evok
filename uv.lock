@@ -130,7 +130,7 @@ wheels = [
 
 [[package]]
 name = "evok"
-version = "0.4.0"
+version = "0.5.0"
 source = { editable = "." }
 dependencies = [
     { name = "evok-build" },
@@ -140,6 +140,10 @@ dependencies = [
 dev = [
     { name = "pytest" },
     { name = "pytest-cov" },
+    { name = "ruff" },
+]
+test = [
+    { name = "pytest" },
     { name = "ruff" },
 ]
 
@@ -152,10 +156,14 @@ dev = [
     { name = "pytest-cov", specifier = ">=7.1.0" },
     { name = "ruff", specifier = ">=0.17.4" },
 ]
+test = [
+    { name = "pytest", specifier = ">=9.2.0" },
+    { name = "ruff", specifier = ">=0.17.4" },
+]
 
 [[package]]
 name = "evok-build"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "packages/evok-build" }
 
 [[package]]

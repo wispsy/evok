@@ -3,6 +3,8 @@
 Evok Build is a Python build backend with an importable build plan. It creates
 pure-Python wheels and source distributions through standard PEP 517 frontends.
 PEP 660 editable installs keep imports attached to the source tree.
+Evok Build's own wheel and source distribution build using the backend in
+`src/` with an empty PEP 517 build requirement list.
 
 ```toml
 [build-system]
