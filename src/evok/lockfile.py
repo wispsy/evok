@@ -9,7 +9,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from evok.index import _WHEEL_FILENAME, WheelFile
+from evok.index import WheelFile
 from evok.install import InstallPlan, _provision, plan_install
 from evok.markers import marker_environment
 from evok.metadata import PyPISimpleClient, _validate_index_url
@@ -17,6 +17,7 @@ from evok.project import Project
 from evok.project_env import ProjectEnvironments, environment_lease
 from evok.project_files import project_mutex, replace_project_file
 from evok.resolver import canonical_name
+from evok.wheel_tags import HostTags, WheelName
 
 LOCK_NAME = "evok.lock"
 _DIGEST = re.compile(r"[0-9a-f]{64}")
@@ -95,13 +96,13 @@ class Lockfile:
             if any(not isinstance(field, str) for field in item.values()):
                 raise ValueError("Wheel records must declare both SHA256 hashes")
             wheel = WheelFile(**item)
-            filename = _WHEEL_FILENAME.fullmatch(wheel.filename)
+            filename = WheelName.parse(wheel.filename)
             if not filename or not (
                 _DIGEST.fullmatch(wheel.sha256) and _DIGEST.fullmatch(wheel.metadata_sha256)
             ):
                 raise ValueError("Invalid wheel filename or SHA256 in Evok lockfile")
             _validate_index_url(wheel.url)
-            distribution = canonical_name(filename["distribution"])
+            distribution = canonical_name(filename.distribution)
             if distribution in distributions:
                 raise ValueError(f"Duplicate wheel for {distribution} in Evok lockfile")
             distributions.add(distribution)
@@ -128,6 +129,13 @@ class Lockfile:
 
     def install_plan(self, project: Project) -> InstallPlan:
         self.check(project)
+        host = HostTags.current()
+        for wheel in self.wheels:
+            filename = WheelName.parse(wheel.filename)
+            if filename is None or host.preference(filename.tags) is None:
+                raise ValueError(
+                    f"Locked wheel is incompatible with this interpreter: {wheel.filename}"
+                )
         return InstallPlan(project.root, self.index_url, Path(sys.executable), self.wheels)
 
 

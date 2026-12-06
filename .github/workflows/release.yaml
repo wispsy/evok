@@ -47,6 +47,9 @@ jobs:
       - name: Qualify Evok artifacts
         if: steps.selection.outputs.distribution == 'evok'
         run: uv run --no-project python scripts/qualify.py dist
+      - name: Qualify native wheel installation
+        if: steps.selection.outputs.distribution == 'evok'
+        run: uv run --no-project python scripts/qualify_native.py dist
       - name: Qualify Evok Build artifacts
         if: steps.selection.outputs.distribution == 'evok-build'
         run: uv run --no-project python scripts/qualify_build.py dist

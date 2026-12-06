@@ -7,7 +7,7 @@ Evok (`ev`) is a pure-Python package manager, dependency resolver, builder, and 
 ## 1. Index resolution and project installation
 
 `PyPIProvider` lists files through the JSON Simple API and gives the resolver
-universal wheels compatible with the active Python version. When the resolver
+universal or supported platform wheels compatible with the active interpreter. When the resolver
 considers a candidate, it reads and verifies the advertised core metadata
 sidecar. If the index supplies no sidecar SHA256, Evok verifies the entire
 wheel and reads its metadata. Requirement markers use the current interpreter.
@@ -15,10 +15,11 @@ wheel and reads its metadata. Requirement markers use the current interpreter.
 `ev install` resolves the project's declared base dependencies and writes the
 selected wheel URLs and hashes to `evok.lock`. `ev sync` builds an `InstallPlan`
 from that selection without querying index listings. Execution verifies
-the downloaded wheels and their metadata against the plan, then passes the
-local files to the interpreter's bundled pip with dependency resolution and
-index access disabled. A symlink at `.evok/venv` points to the active completed
-environment. Matching interpreter and artifact inputs reuse an existing
+the downloaded wheels and their metadata against the plan. The native
+installer verifies wheel RECORD entries, plans scheme placement and launchers,
+and writes an installed RECORD after placing the files. A symlink at
+`.evok/venv` points to the active completed environment. A shared SHA256 cache
+supplies verified archives across projects. Matching inputs reuse an existing
 environment. An installation failure leaves a previous environment usable.
 
 The lower-level metadata API also exposes ZIP range reads. The unpacked wheel

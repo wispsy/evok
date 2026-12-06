@@ -1,4 +1,4 @@
-"""Resolve universal Python wheels from a JSON Simple package index."""
+"""Resolve compatible Python wheels from a JSON Simple package index."""
 
 from __future__ import annotations
 
@@ -6,20 +6,17 @@ import hashlib
 import io
 import platform
 import re
-import sys
 import zipfile
 from dataclasses import dataclass, replace
 from functools import cached_property
 from urllib.parse import urljoin, urlsplit
 
+from evok.artifact_cache import ArtifactCache
 from evok.metadata import PyPISimpleClient, parse_metadata_bytes
 from evok.pep440 import BitPackedVersion, SpecifierSet
 from evok.resolver import Candidate, CandidateUnavailable, Requirement, canonical_name
+from evok.wheel_tags import HostTags, WheelName
 
-_WHEEL_FILENAME = re.compile(
-    r"(?P<distribution>[A-Za-z0-9_.]+)-(?P<version>[A-Za-z0-9_.!+]+)"
-    r"(?:-(?P<build>[0-9][A-Za-z0-9_]*))?-(?P<python>[A-Za-z0-9.]+)-none-any\.whl"
-)
 _METADATA_LIMIT = 2 * 1024**2
 _WHEEL_LIMIT = 64 * 1024**2
 
@@ -60,7 +57,12 @@ class WheelFile:
     metadata_sha256: str | None = None
 
     def download(self, client: PyPISimpleClient) -> bytes:
-        content = _verified_read(client, self.url, self.sha256, _WHEEL_LIMIT)
+        content = ArtifactCache().fetch(
+            self.sha256,
+            limit=_WHEEL_LIMIT,
+            label=self.filename,
+            download=lambda: client.read(self.url, limit=_WHEEL_LIMIT),
+        )
         if self.metadata_sha256 is not None:
             actual = hashlib.sha256(_wheel_metadata(content)).hexdigest()
             if actual != self.metadata_sha256:
@@ -115,10 +117,11 @@ def _matches_python(specifier: str) -> bool:
 
 
 class PyPIProvider:
-    """Expose indexed universal wheels to Evok's backtracking resolver."""
+    """Expose indexed compatible wheels to Evok's backtracking resolver."""
 
     def __init__(self, index_url: str = "https://pypi.org/simple/") -> None:
         self.client = PyPISimpleClient(index_url)
+        self.host = HostTags.current()
         self._packages: dict[str, list[Candidate]] = {}
 
     def get_candidates(self, package_name: str) -> list[Candidate]:
@@ -135,7 +138,6 @@ class PyPIProvider:
         except FileNotFoundError:
             return []
         project_url = urljoin(self.client.index_url, name + "/")
-        python_tags = {"py3", f"py3{sys.version_info.minor}"}
         candidates = []
         for entry in project["files"]:
             if not isinstance(entry, dict):
@@ -145,25 +147,25 @@ class PyPIProvider:
             filename, location = entry.get("filename"), entry.get("url")
             if not isinstance(filename, str) or not isinstance(location, str):
                 raise TypeError(f"Invalid file name or URL for {name}")
-            match = _WHEEL_FILENAME.fullmatch(filename)
-            if match is None or canonical_name(match["distribution"]) != name:
+            wheel_name = WheelName.parse(filename)
+            if wheel_name is None or canonical_name(wheel_name.distribution) != name:
                 continue
-            if not python_tags.intersection(match["python"].split(".")):
+            preference = self.host.preference(wheel_name.tags)
+            if preference is None:
                 continue
             requires_python = entry.get("requires-python")
             digest = _sha256(entry.get("hashes"))
             if digest is None or (requires_python and not _matches_python(requires_python)):
                 continue
             try:
-                version = BitPackedVersion(match["version"])
+                version = BitPackedVersion(wheel_name.version)
             except ValueError:
                 continue
             url = urlsplit(urljoin(project_url, location))._replace(fragment="").geturl()
             metadata_hashes = entry.get("core-metadata", entry.get("dist-info-metadata"))
             wheel = WheelFile(filename, url, digest, _sha256(metadata_hashes))
             candidate = WheelCandidate(name, version, wheel=wheel, _client=self.client)
-            build = re.fullmatch(r"(\d+)(.*)", match["build"] or "0")
-            candidates.append((version, int(build[1]), build[2], filename, candidate))
+            candidates.append((version, preference, wheel_name.build, filename, candidate))
         # The index may list multiple wheels for a release. Keep the preferred build first.
         candidates.sort(key=lambda entry: entry[:-1], reverse=True)
         return [entry[-1] for entry in candidates]

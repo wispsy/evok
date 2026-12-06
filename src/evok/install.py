@@ -4,10 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import platform
 import shutil
-import subprocess
 import sys
 import tempfile
 import venv
@@ -21,6 +19,7 @@ from evok.project import Project
 from evok.project_env import ProjectEnvironments
 from evok.project_files import project_mutex
 from evok.resolver import Resolver
+from evok.wheel_install import execute_wheel_install, plan_wheel_install
 
 
 @dataclass(frozen=True)
@@ -41,7 +40,7 @@ class InstallPlan:
         """Identify the environment inputs independently of transient download URLs."""
         python = self.python.resolve()
         inputs = {
-            "layout": 1,
+            "layout": 2,
             "project": str(self.project_root.resolve()),
             "python": [str(python), sys.version, python.stat().st_mtime_ns],
             "wheels": sorted(
@@ -93,47 +92,20 @@ def _provision(plan: InstallPlan, store: ProjectEnvironments) -> Path:
 
     state = store.state
     client = PyPISimpleClient(plan.index_url)
-    with tempfile.TemporaryDirectory(prefix="evok-wheels-") as directory:
-        downloads = []
+    state.mkdir(exist_ok=True)
+    try:
+        with (state / ".gitignore").open("x", encoding="utf-8") as ignore:
+            ignore.write("*\n")
+    except FileExistsError:
+        pass
+    environment = Path(tempfile.mkdtemp(prefix="env-", dir=state))
+    try:
+        venv.EnvBuilder(symlinks=True).create(environment)
         for wheel in plan.wheels:
-            if Path(wheel.filename).name != wheel.filename or not wheel.filename.endswith(".whl"):
-                raise ValueError("An install plan must contain ordinary wheel filenames")
-            download = Path(directory, wheel.filename)
-            with download.open("xb") as stream:
-                stream.write(wheel.download(client))
-            downloads.append(str(download))
-
-        state.mkdir(exist_ok=True)
-        try:
-            with (state / ".gitignore").open("x", encoding="utf-8") as ignore:
-                ignore.write("*\n")
-        except FileExistsError:
-            pass
-        environment = Path(tempfile.mkdtemp(prefix="env-", dir=state))
-        try:
-            venv.EnvBuilder(with_pip=bool(downloads), symlinks=True).create(environment)
-            if downloads:
-                subprocess.run(
-                    [
-                        str(environment / "bin" / "python"),
-                        "-I",
-                        "-m",
-                        "pip",
-                        "--isolated",
-                        "--disable-pip-version-check",
-                        "--no-input",
-                        "install",
-                        "--no-index",
-                        "--no-deps",
-                        "--no-compile",
-                        *downloads,
-                    ],
-                    cwd=directory,
-                    env=os.environ | {"PIP_CONFIG_FILE": os.devnull},
-                    check=True,
-                    stdout=subprocess.DEVNULL,
-                )
-            return store._complete(environment, identity)
-        finally:
-            if not store.link.is_symlink() or store.link.readlink() != Path(environment.name):
-                shutil.rmtree(environment)
+            content = wheel.download(client)
+            install = plan_wheel_install(environment, wheel.filename, content)
+            execute_wheel_install(install, content)
+        return store._complete(environment, identity)
+    finally:
+        if not store.link.is_symlink() or store.link.readlink() != Path(environment.name):
+            shutil.rmtree(environment)

@@ -8,7 +8,8 @@
 
 Evok resolves dependencies from PyPI, installs verified wheels in an isolated
 project environment, and previews and builds Python distributions through an
-importable API. The initial installer supports [universal Python wheels](docs/cli.md#ev-resolve-requirements).
+importable API. The [wheel support guide](docs/cli.md#ev-resolve-requirements)
+covers universal and supported platform wheels.
 
 ---
 
@@ -43,8 +44,8 @@ brew install evok
 #### Option 2: PyPI (`uv` / `pip`)
 
 Evok runs on Python 3.12+ on Linux and macOS. Building Evok uses the published
-`evok-build==0.1.0`. Project installation uses the interpreter's bundled pip to
-install the wheels Evok selects. See [release qualification](docs/releasing.md)
+`evok-build==0.1.0`. Evok installs project wheels with its native installer.
+See [release qualification](docs/releasing.md)
 for the artifact checks.
 
 ```bash
