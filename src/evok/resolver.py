@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections import deque
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Protocol
@@ -228,6 +229,31 @@ class CandidateUnavailable(ResolutionError):
     """A candidate cannot be used in this resolver's supported subset."""
 
 
+def _constraint_text(requirement: Requirement) -> str:
+    if requirement.url is not None:
+        return f"{requirement.name} @ <direct wheel>"
+    return str(requirement)
+
+
+def _conflict_chains(name, roots, selected, dependencies) -> list[str]:
+    chains = [_constraint_text(root) for root in roots if canonical_name(root.name) == name]
+    queue = deque((canonical_name(root.name), ()) for root in roots)
+    seen = set()
+    while queue:
+        parent, ancestry = queue.popleft()
+        if parent in seen or parent not in selected:
+            continue
+        seen.add(parent)
+        ancestry = (*ancestry, str(selected[parent]))
+        for dependency in dependencies.get(parent, ()):
+            child = canonical_name(dependency.name)
+            if child == name:
+                chains.append(" -> ".join((*ancestry, _constraint_text(dependency))))
+            if child not in seen:
+                queue.append((child, ancestry))
+    return list(dict.fromkeys(chains))
+
+
 class Resolver:
     """Resolve requirements against a provider, backtracking on conflicts."""
 
@@ -250,16 +276,21 @@ class Resolver:
         failures: dict[str, str] = {}
         result = self._search(roots, {}, failures, set())
         if result is None:
-            details = "; ".join(failures.values())
-            raise ResolutionError(
-                f"Could not resolve dependencies for {root_requirements}: {details}"
-            )
+            details = "\n".join(failures.values())
+            raise ResolutionError(f"Could not resolve dependencies:\n{details}")
         return result
 
     def _search(self, roots, selected, failures, visited) -> ResolutionGraph | None:
         constraints = {}
         dependencies = {}
         expanded = {}
+        invalid = {}
+
+        def record(name, reason):
+            chains = _conflict_chains(name, roots, selected, dependencies)
+            details = "".join(f"\n  - {chain}" for chain in chains)
+            failures[name] = f"{name}: {reason}{details}"
+
         for root in roots:
             constraints.setdefault(canonical_name(root.name), []).append(root)
 
@@ -277,15 +308,16 @@ class Resolver:
                 if candidate.provides_extras is not None and (
                     missing := extras - candidate.provides_extras
                 ):
-                    failures[name] = (
+                    invalid[name] = (
                         f"{candidate} does not provide extra(s): {', '.join(sorted(missing))}"
                     )
-                    return None
-                try:
-                    active = candidate.requirements_for(extras, self.applies)
-                except CandidateUnavailable as error:
-                    failures[name] = str(error)
-                    return None
+                    active = []
+                else:
+                    try:
+                        active = candidate.requirements_for(extras, self.applies)
+                    except CandidateUnavailable as error:
+                        invalid[name] = str(error)
+                        active = []
                 for req in active:
                     pending = constraints.setdefault(canonical_name(req.name), [])
                     if req not in pending:
@@ -302,54 +334,62 @@ class Resolver:
             return None
         visited.add(key)
         try:
-            return self._choose(roots, selected, constraints, dependencies, failures, visited)
+            return self._choose(
+                roots, selected, constraints, dependencies, invalid, failures, record, visited
+            )
         finally:
             visited.remove(key)
 
-    def _choose(self, roots, selected, constraints, dependencies, failures, visited):
+    def _choose(
+        self, roots, selected, constraints, dependencies, invalid, failures, record, visited
+    ):
         for name, candidate in selected.items():
             requirements = constraints[name]
             urls = {req.url for req in requirements if req.url is not None}
             if urls and urls != {candidate.direct_url}:
                 if len(urls) == 1:
                     return self._try_candidates(
-                        name, roots, selected, requirements, failures, visited
+                        name, roots, selected, requirements, failures, record, visited
                     )
-                failures[name] = f"Conflicting direct references for {name}"
+                record(name, "conflicting direct wheel references")
                 return None
             if (candidate.direct_url and not urls) or not all(
                 req.specifier.contains(candidate.version) for req in requirements
             ):
-                failures[name] = f"{candidate} conflicts with {', '.join(map(str, requirements))}"
+                record(name, f"selected {candidate} conflicts with the active requirements")
                 return None
 
         pending = [name for name in constraints if name not in selected]
         if not pending:
-            return ResolutionGraph(selected, dependencies)
+            for name, reason in invalid.items():
+                record(name, reason)
+            return None if invalid else ResolutionGraph(selected, dependencies)
         # A package that is absent from the index may still be supplied by a
         # direct reference declared in another pending package's metadata.
         for name in pending:
-            candidates = self._candidates(name, constraints[name], failures)
+            candidates = self._candidates(name, constraints[name], record)
             if candidates:
                 return self._try_candidates(
-                    name, roots, selected, constraints[name], failures, visited, candidates
+                    name, roots, selected, constraints[name], failures, record, visited, candidates
                 )
+        for name, reason in invalid.items():
+            record(name, reason)
         return None
 
-    def _candidates(self, name, requirements, failures):
+    def _candidates(self, name, requirements, record):
         urls = {req.url for req in requirements if req.url is not None}
         if urls:
             if len(urls) != 1:
-                failures[name] = f"Conflicting direct references for {name}"
+                record(name, "conflicting direct wheel references")
                 return []
             direct = getattr(self.provider, "get_direct_candidate", None)
             try:
                 candidate = direct(name, next(iter(urls))) if direct is not None else None
             except CandidateUnavailable as error:
-                failures[name] = str(error)
+                record(name, str(error))
                 return []
             if candidate is None:
-                failures[name] = f"No supported direct wheel for {name}"
+                record(name, "no supported direct wheel")
                 return []
             candidates = [candidate]
         else:
@@ -360,19 +400,20 @@ class Resolver:
             if all(req.specifier.contains(candidate.version) for req in requirements)
         ]
         if not candidates:
-            failures[name] = f"no matching candidate for {', '.join(map(str, requirements))}"
+            requested = ", ".join(map(_constraint_text, requirements))
+            record(name, f"no matching candidate for {requested}")
         return candidates
 
     def _try_candidates(
-        self, name, roots, selected, requirements, failures, visited, candidates=None
+        self, name, roots, selected, requirements, failures, record, visited, candidates=None
     ):
         if candidates is None:
-            candidates = self._candidates(name, requirements, failures)
+            candidates = self._candidates(name, requirements, record)
         for candidate in candidates:
             try:
                 candidate = candidate.prepare()
             except CandidateUnavailable as error:
-                failures[name] = str(error)
+                record(name, str(error))
                 continue
             result = self._search(roots, selected | {name: candidate}, failures, visited)
             if result is not None:
