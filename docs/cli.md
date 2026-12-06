@@ -6,6 +6,14 @@ Evok provides a unified command-line tool accessible via `ev` or `evok`.
 
 ## Commands
 
+### Dependency groups
+
+Select groups from `[dependency-groups]` with `ev lock --group dev` or
+`ev install --group dev`. Repeat `--group` to combine groups. Evok expands
+`{include-group = "name"}` entries and resolves the resulting requirements with
+the base dependencies. `ev sync` and `ev run` replay the selection in
+`evok.lock`.
+
 ### `ev init [directory]`
 Initialize a clean Python project scaffold with `pyproject.toml`, `README.md`, `src/`, and `tests/`.
 

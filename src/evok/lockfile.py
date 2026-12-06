@@ -9,6 +9,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from evok.dependency_groups import normalize_groups, project_requirements
 from evok.index import WheelFile
 from evok.install import InstallPlan, _provision, plan_install
 from evok.markers import marker_environment
@@ -32,15 +33,17 @@ class Lockfile:
     target: tuple[tuple[str, str], ...]
     index_url: str
     wheels: tuple[WheelFile, ...]
+    groups: tuple[str, ...] = ()
 
     def to_json(self) -> str:
         return (
             json.dumps(
                 {
-                    "version": 1,
+                    "version": 2 if self.groups else 1,
                     "project": {
                         "dependencies": list(self.dependencies),
                         "requires-python": self.requires_python,
+                        **({"groups": list(self.groups)} if self.groups else {}),
                     },
                     "target": dict(self.target),
                     "index": self.index_url,
@@ -63,11 +66,22 @@ class Lockfile:
             "wheels",
         }:
             raise ValueError("Invalid Evok lockfile structure")
-        if type(data["version"]) is not int or data["version"] != 1:
+        version = data["version"]
+        if type(version) is not int or version not in (1, 2):
             raise ValueError("Unsupported Evok lockfile version")
         project = data["project"]
-        if not isinstance(project, dict) or set(project) != {"dependencies", "requires-python"}:
+        fields = {"dependencies", "requires-python"}
+        if version == 2:
+            fields.add("groups")
+        if not isinstance(project, dict) or set(project) != fields:
             raise ValueError("Invalid project metadata in Evok lockfile")
+        groups = project.get("groups", [])
+        if (
+            not isinstance(groups, list)
+            or any(not isinstance(group, str) for group in groups)
+            or tuple(groups) != normalize_groups(tuple(groups))
+        ):
+            raise ValueError("Invalid dependency groups in Evok lockfile")
         dependencies, requires_python = project["dependencies"], project["requires-python"]
         if not isinstance(dependencies, list) or any(
             not isinstance(dep, str) for dep in dependencies
@@ -113,14 +127,15 @@ class Lockfile:
             tuple(sorted(target.items())),
             index_url,
             tuple(wheels),
+            tuple(groups),
         )
 
     def check(self, project: Project) -> None:
-        """Check that the lock matches the project's declared base dependencies and target."""
+        """Check that the lock matches the selected project dependencies and target."""
         if (
             "project" not in project.config
             or "dependencies" in project.metadata.dynamic
-            or self.dependencies != project.metadata.dependencies
+            or self.dependencies != project_requirements(project, self.groups)
             or self.requires_python != project.metadata.requires_python
         ):
             raise ValueError("evok.lock is stale for this project; run ev lock")
@@ -140,18 +155,23 @@ class Lockfile:
 
 
 def plan_lock(
-    project: Project | Path | str = ".", *, index_url: str = "https://pypi.org/simple/"
+    project: Project | Path | str = ".",
+    *,
+    index_url: str = "https://pypi.org/simple/",
+    groups: tuple[str, ...] = (),
 ) -> Lockfile:
     """Resolve once and record the exact installable artifacts without writing a file."""
     if not isinstance(project, Project):
         project = Project.load(project)
-    plan = plan_install(project, index_url=index_url)
+    groups = normalize_groups(groups)
+    plan = plan_install(project, index_url=index_url, groups=groups)
     return Lockfile(
-        project.metadata.dependencies,
+        project_requirements(project, groups),
         project.metadata.requires_python,
         tuple(sorted(marker_environment().items())),
         plan.index_url,
         plan.wheels,
+        groups,
     )
 
 

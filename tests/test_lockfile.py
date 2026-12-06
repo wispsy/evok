@@ -50,3 +50,33 @@ def test_sync_rejects_wrong_target_and_malformed_artifact(wheel_index, tmp_path,
     assert main(["sync", str(tmp_path)]) == 1
     assert "Invalid wheel filename" in capsys.readouterr().err
     assert not (tmp_path / ".evok").exists()
+
+
+def test_dependency_groups_are_selected_and_replayed(wheel_index, tmp_path, capsys):
+    wheel_index.add("example-pkg", "1.0")
+    wheel_index.add("another-pkg", "1.0")
+    config = tmp_path / "pyproject.toml"
+    text = """[project]
+name = "consumer"
+[dependency-groups]
+lint = ["example-pkg"]
+Dev_Tools = [{include-group = "lint"}, "another-pkg"]
+cycle = [{include-group = "cycle"}]
+"""
+    config.write_text(text)
+    args = ["lock", str(tmp_path), "--index-url", wheel_index.url]
+    assert main(args) == 0
+    path = tmp_path / LOCK_NAME
+    assert json.loads(path.read_text())["version"] == 1
+    assert main([*args, "--group", "DEV-tools"]) == 0
+    lock = Lockfile.from_json(path.read_text())
+    assert lock.groups == ("dev-tools",)
+    assert len(plan_sync(tmp_path).wheels) == 2
+
+    assert main([*args, "--group", "cycle"]) == 1
+    assert "Dependency group cycle" in capsys.readouterr().err
+    assert main([*args, "--group", "unknown"]) == 1
+    assert "Unknown dependency group" in capsys.readouterr().err
+    config.write_text(text.replace('"example-pkg"', '"example-pkg>=2"'))
+    assert main(["sync", str(tmp_path), "--dry-run"]) == 1
+    assert "stale" in capsys.readouterr().err

@@ -260,7 +260,11 @@ def cmd_install(args: argparse.Namespace) -> int:
 
     try:
         project = Project.load(args.path)
-        update = plan_lock(project, index_url=args.index_url) if args.command == "install" else None
+        update = (
+            plan_lock(project, index_url=args.index_url, groups=tuple(args.group))
+            if args.command == "install"
+            else None
+        )
         if args.dry_run:
             plan = plan_sync(project) if update is None else update.install_plan(project)
             print(f"Would install {len(plan.wheels)} wheel(s) into {plan.environment}")
@@ -289,7 +293,7 @@ def cmd_lock(args: argparse.Namespace) -> int:
     from evok.resolver import ResolutionError
 
     try:
-        lock = plan_lock(args.path, index_url=args.index_url)
+        lock = plan_lock(args.path, index_url=args.index_url, groups=tuple(args.group))
         if args.dry_run:
             print(lock.to_json(), end="")
         else:
@@ -483,6 +487,7 @@ def main(argv: list[str] | None = None) -> int:
         "--index-url", default="https://pypi.org/simple/", help="JSON Simple API URL"
     )
     p_install.add_argument("--dry-run", action="store_true", help="Show selected wheels and hashes")
+    p_install.add_argument("--group", action="append", default=[], help="Include a dependency group")
 
     p_lock = subparsers.add_parser("lock", help="Resolve and record an exact dependency selection")
     p_lock.add_argument("path", nargs="?", default=".", help="Project directory")
@@ -490,6 +495,7 @@ def main(argv: list[str] | None = None) -> int:
         "--index-url", default="https://pypi.org/simple/", help="JSON Simple API URL"
     )
     p_lock.add_argument("--dry-run", action="store_true", help="Print the proposed lockfile")
+    p_lock.add_argument("--group", action="append", default=[], help="Include a dependency group")
 
     p_sync = subparsers.add_parser("sync", help="Install exact wheels from evok.lock")
     p_sync.add_argument("path", nargs="?", default=".", help="Project directory")

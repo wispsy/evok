@@ -12,6 +12,7 @@ import venv
 from dataclasses import dataclass
 from pathlib import Path
 
+from evok.dependency_groups import project_requirements
 from evok.index import PyPIProvider, WheelCandidate, WheelFile
 from evok.metadata import PyPISimpleClient
 from evok.pep440 import SpecifierSet
@@ -51,20 +52,22 @@ class InstallPlan:
 
 
 def plan_install(
-    project: Project | Path | str = ".", *, index_url: str = "https://pypi.org/simple/"
+    project: Project | Path | str = ".",
+    *,
+    index_url: str = "https://pypi.org/simple/",
+    groups: tuple[str, ...] = (),
 ) -> InstallPlan:
-    """Resolve a project's static base dependencies without writing to the project."""
+    """Resolve a project's static dependencies without writing to the project."""
     if not isinstance(project, Project):
         project = Project.load(project)
-    if "project" not in project.config or "dependencies" in project.metadata.dynamic:
-        raise ValueError("Installation requires a [project] table with static dependencies")
+    requirements = project_requirements(project, groups)
     requires_python = project.metadata.requires_python
     if requires_python and not SpecifierSet(requires_python).contains(
         platform.python_version(), prereleases=True
     ):
         raise ValueError(f"Project requires Python {requires_python}")
     provider = PyPIProvider(index_url)
-    graph = Resolver(provider).resolve(list(project.metadata.dependencies))
+    graph = Resolver(provider).resolve(list(requirements))
     wheels = []
     for _, candidate in sorted(graph.packages.items()):
         if not isinstance(candidate, WheelCandidate):
