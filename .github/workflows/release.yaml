@@ -36,7 +36,7 @@ jobs:
         with:
           version: '0.13.9'
           python-version: '3.12'
-      - run: uv build --package "$DISTRIBUTION" --out-dir dist
+      - run: uv build --no-sources --package "$DISTRIBUTION" --out-dir dist
         env:
           DISTRIBUTION: ${{ steps.selection.outputs.distribution }}
       - name: Validate selected release identity and payload

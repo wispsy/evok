@@ -11,6 +11,7 @@ import json
 import re
 import struct
 import urllib.error
+import urllib.parse
 import urllib.request
 import zlib
 from dataclasses import dataclass, field
@@ -167,31 +168,64 @@ def extract_metadata_from_payload(payload: bytes, compression_method: int) -> by
     raise ValueError(f"Unsupported compression method: {compression_method}")
 
 
+def _validate_index_url(url: str) -> None:
+    parsed = urllib.parse.urlsplit(url)
+    local = parsed.hostname in {"localhost", "127.0.0.1", "::1"}
+    if (
+        not parsed.hostname
+        or parsed.username is not None
+        or (parsed.scheme != "https" and not (parsed.scheme == "http" and local))
+    ):
+        raise ValueError(
+            "Index and wheel URLs must use HTTPS or loopback HTTP, without credentials"
+        )
+
+
+class _IndexRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _validate_index_url(newurl)
+        if req.type == "https" and urllib.parse.urlsplit(newurl).scheme != "https":
+            raise ValueError("An HTTPS index URL redirected to an insecure URL")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 class PyPISimpleClient:
     """Client for PyPI Simple API (PEP 691 JSON & PEP 658 Metadata)."""
 
     def __init__(self, index_url: str = "https://pypi.org/simple/") -> None:
+        _validate_index_url(index_url)
+        if urllib.parse.urlsplit(index_url).query or urllib.parse.urlsplit(index_url).fragment:
+            raise ValueError("The Simple API base URL cannot contain a query or fragment")
         self.index_url = index_url.rstrip("/") + "/"
+        self._opener = urllib.request.build_opener(_IndexRedirectHandler())
+
+    def read(self, url: str, *, limit: int, accept: str | None = None) -> bytes:
+        """Read a bounded response from the index or an artifact host."""
+        _validate_index_url(url)
+        headers = {"User-Agent": "evok"}
+        if accept is not None:
+            headers["Accept"] = accept
+        request = urllib.request.Request(url, headers=headers)
+        with self._opener.open(request, timeout=15) as response:
+            content = response.read(limit + 1)
+        if len(content) > limit:
+            raise ValueError(f"Index response exceeds {limit} bytes")
+        return content
 
     def fetch_project_info(self, project_name: str) -> dict[str, Any]:
         """Fetch project release metadata via PEP 691 JSON Simple API."""
         safe_name = re.sub(r"[-_.]+", "-", project_name).lower()
         url = f"{self.index_url}{safe_name}/"
-        req = urllib.request.Request(
-            url,
-            headers={
-                "Accept": "application/vnd.pypi.simple.v1+json",
-                "User-Agent": "evok/0.1.0",
-            },
-        )
         try:
-            with urllib.request.urlopen(req, timeout=10) as resp:
-                data = resp.read()
-                return json.loads(data.decode("utf-8"))
+            data = self.read(url, limit=16 * 1024**2, accept="application/vnd.pypi.simple.v1+json")
         except urllib.error.HTTPError as e:
             if e.code == 404:
-                raise FileNotFoundError(f"Package '{project_name}' not found on PyPI") from e
+                raise FileNotFoundError(f"Package '{project_name}' not found in the index") from e
             raise
+        result = json.loads(data)
+        if not isinstance(result, dict) or not isinstance(result.get("files"), list):
+            raise TypeError(f"Invalid Simple API response for {safe_name}")
+        return result
 
     def fetch_pep658_metadata(self, wheel_url: str) -> PackageMetadata:
         """Fetch PEP 658 metadata directly via {wheel_url}.metadata."""
@@ -218,7 +252,9 @@ class PyPISimpleClient:
             tail_bytes = resp.read()
             content_range = resp.headers.get("Content-Range", "")
             # e.g., 'bytes 1000-1099/1100'
-            total_size = int(content_range.split("/")[-1]) if "/" in content_range else len(tail_bytes)
+            total_size = (
+                int(content_range.split("/")[-1]) if "/" in content_range else len(tail_bytes)
+            )
 
         entries = parse_zip_central_directory(tail_bytes, total_size)
         metadata_entry = None

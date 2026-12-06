@@ -4,19 +4,20 @@
 [![Python Version](https://img.shields.io/badge/python-3.12%2B-blue.svg)](https://python.org)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-> **Pure-Python high-performance package manager and zero-venv virtualization runtime.**
+> **Programmable Python package management and builds.**
 
-Evok demonstrates that a clean-slate Python implementation leveraging modern OS primitives and stdlib capabilities can reach ~80% of `uv`'s speed while delivering native capabilities that compiled binaries cannot provide: first-class in-process APIs, zero-venv `sys.meta_path` virtualization, dynamic AST dependency inference, and single-file zero-binary `.pyz` bootstrapping.
+Evok resolves dependencies from PyPI, installs verified wheels in an isolated
+project environment, and previews and builds Python distributions through an
+importable API. The initial installer supports [universal Python wheels](docs/cli.md#ev-resolve-requirements).
 
 ---
 
 ## Key Highlights
 
-- **Zero-Copy Reflink Cache**: Unpacks wheels once into a global cache and installs in milliseconds using macOS APFS `clonefile`, Linux `FICLONE`, and hardlink (`os.link`) fallbacks.
-- **Bit-Packed PEP 440 Arithmetic**: Encodes release segments and lifecycle stages into single 64-bit scalar integers for microsecond comparisons.
-- **Async Metadata & Range Tail-Reads**: Fetches package metadata from remote ZIP central directories using HTTP Range requests without downloading full wheels.
-- **Zero-Venv Virtualization**: Run code with in-process `sys.meta_path` hooks that load dependencies directly from the cache without creating a `.venv` directory on disk.
-- **AST Dependency Scanner**: Scans project source code to automatically detect third-party imports, flag missing packages, and prune unused/dead dependencies.
+- **Package Index Resolution**: Selects compatible wheels from the JSON Simple API, including transitive dependencies.
+- **Project Installation**: Inspect exact wheel hashes with `ev install --dry-run`, then install into `.evok/venv`.
+- **In-Process Import Hooks**: Load modules from selected directories with scoped `sys.meta_path` hooks.
+- **AST Dependency Scanner**: Compare static imports with declared dependencies.
 - **Programmable Builds**: Inspect a typed project, preview its distribution files with `ev build --dry-run`, or build pure-Python wheels and sdists with [Evok Build](packages/evok-build/README.md).
 
 ---
@@ -41,11 +42,10 @@ brew install evok
 
 #### Option 2: PyPI (`uv` / `pip`)
 
-Evok runs on Python 3.12+. Evok and its first-party `evok-build` backend use the
-standard library at runtime. Version 0.1.2 keeps both CLI version flags and
-`info` consistent with the installed package. [Release qualification](docs/releasing.md)
-records the selected artifact checks.
-
+Evok runs on Python 3.12+ on Linux and macOS. Building Evok uses the published
+`evok-build==0.1.0`. Project installation uses the interpreter's bundled pip to
+install the wheels Evok selects. See [release qualification](docs/releasing.md)
+for the artifact checks.
 
 ```bash
 # Using uv (recommended)
@@ -65,6 +65,10 @@ ev --version
 
 # Initialize a new project
 ev init my-app
+
+# Resolve packages or install dependencies declared by a project
+ev resolve 'rich>=13'
+ev install my-app
 
 # Inspect AST imports and compare with pyproject.toml
 ev scan

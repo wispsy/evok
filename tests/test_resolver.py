@@ -68,3 +68,28 @@ def test_resolver_unsatisfiable() -> None:
     resolver = Resolver(provider=provider)
     with pytest.raises(ResolutionError):
         resolver.resolve(["pkg-a"])
+
+
+def test_index_resolver_backtracks_when_a_candidate_requires_an_extra(wheel_index):
+    from evok.index import PyPIProvider
+
+    wheel_index.add("project", "1.0", ["leaf"])
+    wheel_index.add("project", "2.0", ["leaf[unsupported]"])
+    wheel_index.add("leaf", "1.0")
+    resolver = Resolver(PyPIProvider(wheel_index.url))
+    graph = resolver.resolve(["project"])
+    assert graph.get("project").version == "1.0"
+    assert graph.get("leaf").version == "1.0"
+    with pytest.raises(ResolutionError, match="Extras and direct references are unsupported"):
+        resolver.resolve(["project>=2"])
+
+
+def test_conditional_requirements_use_marker_precedence():
+    requirement = Requirement.for_current_environment
+    assert requirement("example; python_version >= '3.12' or extra == 'x' and extra == 'y'")
+    assert (
+        requirement("absent[x]; (python_version >= '3.12' or extra == 'x') and extra == 'y'")
+        is None
+    )
+    with pytest.raises(ValueError, match="marker"):
+        requirement("example; python_version >= '3.12' or unknown == 'x'")

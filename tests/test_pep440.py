@@ -78,3 +78,14 @@ def test_specifier_set() -> None:
 def test_invalid_version() -> None:
     with pytest.raises(ValueError, match="Invalid PEP 440"):
         BitPackedVersion("not-a-valid-version-!!!")
+
+
+def test_versions_from_package_index():
+    assert BitPackedVersion("1.0rc1.dev1") < BitPackedVersion("1.0rc1")
+    assert BitPackedVersion("1.0") < BitPackedVersion("1.0.post1.dev1")
+    assert BitPackedVersion("1.0-1") == BitPackedVersion("1.0.post1")
+    assert BitPackedVersion("1.0+2") < BitPackedVersion("1.0+10")
+    assert hash(BitPackedVersion("1.0.0.0")) == hash(BitPackedVersion("1"))
+    assert SpecifierSet("==1.0.*").contains("1")
+    assert not SpecifierSet("==1.0.*").contains("1!1.0")
+    assert not SpecifierSet(">1.0").contains("1.0.post1")

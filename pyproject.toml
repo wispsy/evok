@@ -1,7 +1,7 @@
 [project]
 name = "evok"
-version = "0.1.2"
-description = "Pure-Python high-performance packaging engine and virtualization runtime"
+version = "0.2.0"
+description = "Programmable Python package management and builds"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -16,8 +16,8 @@ ev = "evok.cli:main"
 evok = "evok.cli:main"
 
 [build-system]
-requires = ["uv_build>=0.13.6,<0.14.0"]
-build-backend = "uv_build"
+requires = ["evok-build==0.1.0"]
+build-backend = "evok_build.backend"
 
 [dependency-groups]
 dev = [
@@ -34,8 +34,18 @@ target-version = "py312"
 testpaths = ["tests"]
 pythonpath = ["src"]
 
-[tool.uv.build-backend]
-source-include = ["tests/*.py", "scripts/*.py", "packaging/homebrew/Formula/*.rb", "docs/*.md", "IMPLEMENTATION_PLAN.md", "packages/evok-build/**"]
+[tool.evok-build]
+source-include = [
+    "tests/*.py",
+    "scripts/*.py",
+    "packaging/homebrew/Formula/*.rb",
+    "docs/*.md",
+    "IMPLEMENTATION_PLAN.md",
+    "packages/evok-build/LICENSE",
+    "packages/evok-build/README.md",
+    "packages/evok-build/pyproject.toml",
+    "packages/evok-build/src/**",
+]
 
 [tool.uv.workspace]
 members = ["packages/evok-build"]

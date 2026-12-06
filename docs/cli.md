@@ -17,13 +17,13 @@ ev init
 ev init my-project --name my-project
 ```
 
-Projects created by Evok 0.1.x may contain `build-backend = "evok.builder"`.
-To build those projects with a standard frontend, use this build-system table.
+New projects use Evok Build. If a project created by an earlier Evok version
+declares `evok.builder`, use this build-system table for standard frontends.
 
 ```toml
 [build-system]
-requires = ["uv_build>=0.13.6,<0.14.0"]
-build-backend = "uv_build"
+requires = ["evok-build>=0.1.0,<0.2.0"]
+build-backend = "evok_build.backend"
 ```
 
 ### `ev build [directory]`
@@ -98,11 +98,40 @@ ev prune
 ```
 
 ### `ev resolve <requirements...>`
-Resolve dependency constraints in-memory and print the resolved dependency graph.
+Resolve requirements and their transitive dependencies against PyPI and print the selected versions.
 
 ```bash
 ev resolve "requests>=2.28" "rich>=13.0"
+ev resolve --index-url https://mirror.example.org/simple/ "rich>=13.0"
 ```
+
+Evok 0.2 supports universal Python 3 wheels (`none-any`) with a SHA256 advertised
+by a JSON Simple index. It checks `Requires-Python` and evaluates base dependency
+markers for the current interpreter. It skips yanked releases. Platform wheels,
+source builds, requested extras, and direct references are outside this release's
+resolution scope. The command exits with an error if it cannot select compatible
+wheels. It leaves the project and interpreter environment untouched.
+
+### `ev install [directory]`
+
+Install the project's static `[project].dependencies` and their transitive
+dependencies into `.evok/venv` on Linux or macOS. The same wheel restrictions
+and `--index-url` option apply. `--dry-run` prints the wheel filenames and
+SHA256 hashes without creating an environment.
+
+```bash
+ev install --dry-run
+ev install
+.evok/venv/bin/python -c 'import rich'
+```
+
+Evok verifies each wheel, then uses the interpreter's bundled pip to install
+the exact files offline. The selected environment becomes active only after
+installation succeeds. Each successful install creates a fresh environment
+under `.evok`, retaining previous environments for running processes and shells.
+The command installs project dependencies from the index. Development groups,
+building or installing the project itself, and lockfile-based sync require
+their own workflows.
 
 ### `ev run <script.py>`
 Execute a Python script inside an in-process ephemeral zero-venv environment.
