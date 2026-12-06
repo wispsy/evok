@@ -135,6 +135,9 @@ def main():
             if artifact == wheels[0]:
                 compare_reference(project, output, outside)
             wheel = output / "build_fixture-1.0-py3-none-any.whl"
+            with zipfile.ZipFile(wheel) as archive:
+                timestamp = archive.getinfo("build_fixture-1.0.dist-info/RECORD").date_time
+                assert timestamp == (1980, 1, 1, 0, 0, 0), timestamp
             run(["uv", "pip", "install", "--python", str(python), str(wheel)], outside)
             command = scripts / ("build-fixture.exe" if os.name == "nt" else "build-fixture")
             result = subprocess.run(
