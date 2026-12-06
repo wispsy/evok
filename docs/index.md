@@ -1,11 +1,13 @@
 # Evok Documentation
 
-Welcome to the documentation for **Evok** (`ev`), a pure-Python high-performance packaging engine and zero-venv virtualization runtime.
+Evok (`ev`) provides programmable Python dependency resolution, project
+installation, and distribution builds.
 
 ## Core Features
-- **Zero-Copy Cache**: Fast wheel extraction cache using APFS `clonefile`, Linux `FICLONE`, and hardlink fallback.
-- **Bit-Packed PEP 440 Arithmetic**: Microsecond version comparison and range checking.
-- **Async Metadata & Tail-Reads**: Range requests to fetch package metadata from remote wheel ZIP central directories without full archive downloads.
-- **Zero-Venv Virtualization**: In-process `sys.meta_path` virtualization for dynamic dependency isolation.
-- **AST Dependency Scanner**: Automatic dependency discovery and dead dependency pruning from project source code.
-- **Pure-Python Builder & Zipapp**: Self-contained single-file bootstrapping and wheel builder.
+
+- Resolve and install compatible universal wheels from PyPI or a JSON Simple index.
+- Inspect project dependency and build plans before execution.
+- Build wheels, source distributions, and zipapps. Apple Silicon application builds are opt-in.
+- Inspect static imports and load packages from selected directories with scoped import hooks.
+
+See the [CLI reference](cli.md), [Python API](api.md), and [architecture](architecture.md).

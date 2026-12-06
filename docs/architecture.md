@@ -4,55 +4,44 @@ Evok (`ev`) is a pure-Python package manager, dependency resolver, builder, and 
 
 ---
 
-## 1. Bottleneck Breakdown & Evok's Solutions
+## 1. Index resolution and project installation
 
-### 1. Warm-Cache Installation: Zero-Copy Reflinks vs Decompression
-- **The Bottleneck in `pip`:** `pip` caches compressed `.whl` ZIP files. Installing into a new environment requires decompressing thousands of individual `.py` and `.so` files onto disk.
-- **`uv`'s Solution:** Extracts wheels once into a global cache and uses filesystem reflinks (`clonefile` on APFS, `FICLONE` on Btrfs/XFS) or hardlinks (`os.link`).
-- **`evok` Implementation (`evok.cache`):**
-  - Unpacks wheels once into `~/.cache/evok/wheels/<distribution>/<version>/`.
-  - Materializes environments in milliseconds using:
-    1. macOS APFS `clonefile` via `ctypes.cdll.LoadLibrary(None)`
-    2. Linux `FICLONE` ioctl via `fcntl.ioctl`
-    3. `os.link` hardlinks
-    4. Fallback fast copy
+`PyPIProvider` lists files through the JSON Simple API and gives the resolver
+universal wheels compatible with the active Python version. When the resolver
+considers a candidate, it reads and verifies the advertised core metadata
+sidecar. If the index supplies no sidecar SHA256, Evok verifies the entire
+wheel and reads its metadata. Requirement markers use the current interpreter.
 
-### 2. Cold-Cache Metadata: HTTP Range Tail-Reads vs Full Downloads
-- **The Bottleneck in `pip`:** Before PEP 658, `pip` frequently downloaded entire multi-hundred MB wheel archives just to inspect the `METADATA` file inside during dependency resolution.
-- **`evok` Implementation (`evok.metadata`):**
-  - Supports PEP 691 JSON Simple API and PEP 658 direct metadata (`.whl.metadata`).
-  - When PEP 658 metadata is absent, sends an HTTP `Range: bytes=-65536` request to read the ZIP End of Central Directory (EOCD).
-  - Parses the Central Directory with `struct.unpack` to locate `.dist-info/METADATA`, then requests only that exact byte slice.
+`ev install` resolves the project's declared base dependencies and records
+the selected wheel URLs and hashes in an `InstallPlan`. Execution verifies
+the downloaded wheels and their metadata against the plan, then passes the
+local files to the interpreter's bundled pip with dependency resolution and
+index access disabled. A symlink at `.evok/venv` points to the active completed
+environment. An installation failure leaves a previous environment usable.
 
-### 3. Version Arithmetic: Bit-Packed 64-Bit Integers
-- **The Bottleneck in `pip`:** Parsing version strings into heavy Python objects (`packaging.version.Version`) creates heap allocation overhead and garbage collection pressure when comparing thousands of versions.
-- **`evok` Implementation (`evok.pep440`):**
-  - Encodes 99%+ of PEP 440 versions into a single 64-bit stack-friendly integer:
-    - `[63..56]`: Epoch (8 bits: 0..255)
-    - `[55..42]`: Major (14 bits: 0..16,383)
-    - `[41..28]`: Minor (14 bits: 0..16,383)
-    - `[27..14]`: Patch (14 bits: 0..16,383)
-    - `[13..11]`: Release Stage (3 bits: dev=0, alpha=1, beta=2, rc=3, final=4, post=5)
-    - `[10..0]` : Stage Number (11 bits: 0..2,047)
-  - Sorting and range evaluations execute at scalar integer comparison speeds.
+The lower-level metadata API also exposes ZIP range reads. The unpacked wheel
+cache supports macOS `clonefile`, Linux `FICLONE`, hardlinks, and copies for
+callers that materialize their own package trees. Version comparisons use a
+packed integer for simple versions and an ordered tuple for extended versions.
 
 ---
 
-## 2. In-Process Python Virtualization (Zero-Venv)
+## 2. Scoped in-process imports
 
-Because `uv` runs as an external Rust binary, it cannot directly intercept Python's runtime import machinery.
+`Environment.ephemeral()` registers `EvokMetaPathFinder` in the current
+interpreter. It searches directories supplied by the caller or already present
+in the unpacked cache. The finder and modules loaded by it during the scope
+are removed on exit. `sys.meta_path` and `sys.modules` are shared by code in the
+same interpreter.
 
-Evok implements **PEP 582-style zero-venv import hooks (`evok.importer` and `evok.environment`)**:
-- Registers `EvokMetaPathFinder` in `sys.meta_path`.
-- Resolves and imports dependencies directly from the unpacked cache in memory.
-- Enables ephemeral environments without writing `.venv` directories or modifying disk pointers.
+`ev run` uses this import mechanism. Use `.evok/venv/bin/python` to run with
+dependencies provisioned by `ev install`.
 
 ```python
-from evok import Environment, Resolver
+from evok import Environment
 
-graph = Resolver().resolve(["httpx>=0.27", "rich"])
-with Environment.ephemeral(graph) as env:
-    env.import_module("httpx")
+with Environment.ephemeral(search_paths=["/path/to/packages"]) as env:
+    env.import_module("my_package")
 ```
 
 ---
@@ -63,4 +52,4 @@ Evok's `evok.ast_scanner` walks Python abstract syntax trees using the stdlib `a
 - Extracts all `import` and `from ... import` statements.
 - Filters out standard library modules via `sys.stdlib_module_names`.
 - Maps top-level import names to PyPI distribution names (e.g. `yaml` -> `pyyaml`, `cv2` -> `opencv-python`).
-- Identifies missing dependencies (imported but not declared) and dead dependencies (declared but never imported).
+- Reports undeclared static imports and declarations with no observed static import. Plugins, subprocesses, and dynamic imports can depend on declarations the scanner does not observe.
