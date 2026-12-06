@@ -18,6 +18,8 @@ def test_install_project_and_keep_live_environment_on_failure(wheel_index, tmp_p
     assert main(args) == 0
     environment = state / "venv"
     active = environment.resolve(strict=True)
+    lock = tmp_path / "evok.lock"
+    locked_selection = lock.read_bytes()
     result = subprocess.run(
         [str(environment / "bin" / "example-pkg")], check=True, capture_output=True, text=True
     )
@@ -39,6 +41,7 @@ def test_install_project_and_keep_live_environment_on_failure(wheel_index, tmp_p
     assert main(args) == 1
     assert "SHA256 mismatch" in capsys.readouterr().err
     assert environment.resolve(strict=True) == active
+    assert lock.read_bytes() == locked_selection
     assert list(state.glob("env-*")) == [active]
 
 

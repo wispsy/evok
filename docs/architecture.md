@@ -12,15 +12,17 @@ considers a candidate, it reads and verifies the advertised core metadata
 sidecar. If the index supplies no sidecar SHA256, Evok verifies the entire
 wheel and reads its metadata. Requirement markers use the current interpreter.
 
-`ev install` resolves the project's declared base dependencies and writes the
-selected wheel URLs and hashes to `evok.lock`. `ev sync` builds an `InstallPlan`
+`ev install` resolves the project's declared dependencies and writes the
+selected wheel URLs and hashes to `evok.lock` after provisioning succeeds.
+`ev sync` builds an `InstallPlan`
 from that selection without querying index listings. Execution verifies
 the downloaded wheels and their metadata against the plan. The native
 installer verifies wheel RECORD entries, plans scheme placement and launchers,
 and writes an installed RECORD after placing the files. A symlink at
 `.evok/venv` points to the active completed environment. A shared SHA256 cache
 supplies verified archives across projects. Matching inputs reuse an existing
-environment. An installation failure leaves a previous environment usable.
+environment. A provisioning failure preserves any previous lock and active
+environment.
 
 The lower-level metadata API also exposes ZIP range reads. The unpacked wheel
 cache supports macOS `clonefile`, Linux `FICLONE`, hardlinks, and copies for

@@ -136,7 +136,7 @@ with Environment.ephemeral(graph) as env:
 - [System Architecture](docs/architecture.md)
 - [CLI Reference](docs/cli.md)
 - [Python API Reference](docs/api.md)
-- [Performance & Bottleneck Analysis](docs/benchmarks.md)
+- [Native installer benchmarks](docs/benchmarks.md)
 - [Implementation Plan](IMPLEMENTATION_PLAN.md)
 
 ---

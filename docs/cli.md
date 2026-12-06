@@ -196,10 +196,11 @@ places wheel data, generates console and GUI launchers, and records the exact
 installed files. The selected environment becomes active only after
 installation succeeds. An identical plan reuses a completed environment.
 Changed interpreter or wheel inputs create a separate environment under `.evok`.
-The command resolves project dependencies from the index, writes `evok.lock`,
-and provisions the environment. If provisioning fails, the lock retains the
-desired selection and the last completed environment stays active. Use `ev sync`
-to retry or to replay an existing lock without resolving again.
+The command resolves project dependencies from the index and provisions the
+environment before writing `evok.lock` and activating the environment. If
+provisioning fails, any existing lock and active environment stay in place. Use
+`ev install` to retry resolution and provisioning, or `ev sync` to replay an
+existing lock without resolving again.
 
 ### `ev lock [directory]` and `ev sync [directory]`
 
