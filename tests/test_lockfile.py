@@ -17,14 +17,19 @@ def test_lock_is_deterministic_and_sync_consumes_only_artifacts(wheel_index, tmp
     assert main(args) == 0
     assert path.read_text() == planned
     assert Lockfile.from_json(planned).to_json() == planned
+    lock = json.loads(planned)
+    assert lock["project"]["dependencies"] == ["example-pkg"]
     assert plan_sync(tmp_path).wheels[0].url == url
 
+    lock["project"]["dependencies"] *= 2
+    path.write_text(json.dumps(lock))
     wheel_index.requests.clear()
     wheel_index.files.clear()
     assert main(["sync", str(tmp_path), "--dry-run"]) == 0
     assert not wheel_index.requests
     assert main(["sync", str(tmp_path)]) == 0
     assert wheel_index.requests == [url]
+    assert json.loads(path.read_text())["project"]["dependencies"] == ["example-pkg"] * 2
 
     config.write_text(text.replace("example-pkg", "another"))
     assert main(["sync", str(tmp_path)]) == 1
