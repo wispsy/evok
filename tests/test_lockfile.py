@@ -149,3 +149,24 @@ def test_portable_lock_replay_rechecks_marker_outcomes(
     else:
         with pytest.raises(ValueError, match="marker or Requires-Python outcome changed"):
             lock.install_plan(tmp_path)
+
+
+def test_direct_wheel_provenance_is_locked_and_installed(wheel_index, tmp_path):
+    url = wheel_index.add("example-pkg", "1.0")
+    digest = wheel_index.digest(wheel_index.responses[url])
+    wheel_index.files.clear()
+    (tmp_path / "pyproject.toml").write_text(
+        f'[project]\nname="consumer"\ndependencies=["example-pkg @ {url}#sha256={digest}"]\n'
+    )
+    assert main(["lock", str(tmp_path), "--index-url", wheel_index.url]) == 0
+    lock = Lockfile.from_json((tmp_path / LOCK_NAME).read_text())
+    assert lock.wheels[0].direct and lock.wheels[0].sha256 == digest
+    assert main(["sync", str(tmp_path)]) == 0
+    origin = next(
+        (tmp_path / ".evok" / "venv").glob("lib/python*/site-packages/*.dist-info/direct_url.json")
+    )
+    assert json.loads(origin.read_text()) == {
+        "url": url,
+        "archive_info": {"hashes": {"sha256": digest}},
+    }
+    assert not any("/simple/" in request for request in wheel_index.requests)

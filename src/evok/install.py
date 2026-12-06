@@ -19,7 +19,7 @@ from evok.metadata import PyPISimpleClient
 from evok.project import Project
 from evok.project_env import ProjectEnvironments
 from evok.project_files import project_mutex
-from evok.resolver import Candidate, InMemoryProvider, Resolver
+from evok.resolver import Candidate, CandidateUnavailable, InMemoryProvider, Resolver
 from evok.targets import ResolutionTarget, TargetContext
 from evok.wheel_install import execute_wheel_install, plan_wheel_install
 from evok.workspace import Workspace, check_workspace_sources, workspace_builder
@@ -97,12 +97,21 @@ class _LocalProvider:
         self.names = {editable.name for editable, _ in inputs.locals}
         for editable, project in inputs.locals:
             assert project.version is not None
-            self.local.add_package(editable.name, project.version)
+            self.local.add_package(
+                editable.name,
+                project.version,
+                optional_dependencies=project.metadata.optional_dependencies,
+            )
 
     def get_candidates(self, package_name: str) -> list[Candidate]:
         if package_name in self.names:
             return self.local.get_candidates(package_name)
         return self.index.get_candidates(package_name)
+
+    def get_direct_candidate(self, name: str, reference: str) -> Candidate:
+        if name in self.names:
+            raise CandidateUnavailable(f"A direct wheel conflicts with workspace member {name}")
+        return self.index.get_direct_candidate(name, reference)
 
 
 @dataclass(frozen=True)
@@ -131,6 +140,9 @@ class InstallPlan:
                 (wheel.filename, wheel.sha256, wheel.metadata_sha256 or "") for wheel in self.wheels
             ),
         }
+        direct = sorted((wheel.filename, wheel.url) for wheel in self.wheels if wheel.direct)
+        if direct:
+            inputs["direct"] = direct
         if self.editables:
             inputs["editables"] = [(item.name, item.path, item.sha256) for item in self.editables]
         return hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
@@ -206,7 +218,9 @@ def _provision(plan: InstallPlan, store: ProjectEnvironments) -> Path:
         records = []
         for wheel in plan.wheels:
             content = wheel.download(client)
-            install = plan_wheel_install(environment, wheel.filename, content)
+            install = plan_wheel_install(
+                environment, wheel.filename, content, origin=wheel.url if wheel.direct else None
+            )
             execute_wheel_install(install, content)
             records.append(install.record)
         for editable in plan.editables:

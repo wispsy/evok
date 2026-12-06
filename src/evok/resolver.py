@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Protocol
 
@@ -22,6 +22,26 @@ def dependency_name(declaration: str) -> str | None:
     return canonical_name(match[1]) if match else None
 
 
+type MarkerCheck = Callable[[str, str], bool]
+
+
+def _current_marker(marker: str, extra: str = "") -> bool:
+    from evok.markers import marker_environment
+
+    return marker_applies(marker, marker_environment() | {"extra": extra})
+
+
+def split_marker(requirement: str) -> tuple[str, str | None]:
+    """Separate an environment marker without splitting semicolons inside a URL."""
+    if direct := re.match(r"[^;]*?@\s*\S+", requirement):
+        tail = requirement[direct.end() :].strip()
+        if tail.startswith(";"):
+            return requirement[: direct.end()].strip(), tail[1:].strip()
+        return requirement.strip(), None
+    value, separator, marker = requirement.partition(";")
+    return value.strip(), marker.strip() if separator else None
+
+
 @dataclass(frozen=True)
 class Requirement:
     """Dependency requirement (e.g. 'requests>=2.28.0,<3.0.0; python_version>=\"3.10\"')."""
@@ -30,13 +50,12 @@ class Requirement:
     specifier: SpecifierSet = field(default_factory=SpecifierSet)
     marker: str | None = None
     raw: str = ""
+    extras: frozenset[str] = frozenset()
+    url: str | None = None
 
     @classmethod
     def parse(cls, req_str: str) -> Requirement:
-        req_clean = req_str.strip()
-        marker = None
-        if ";" in req_clean:
-            req_clean, marker = (part.strip() for part in req_clean.split(";", 1))
+        req_clean, marker = split_marker(req_str)
 
         match = re.fullmatch(r"([a-zA-Z0-9](?:[a-zA-Z0-9_.-]*[a-zA-Z0-9])?)\s*(.*)", req_clean)
         if not match:
@@ -44,8 +63,22 @@ class Requirement:
 
         name = canonical_name(match.group(1))
         spec_str = match.group(2).strip()
-        if spec_str.startswith(("[", "@")):
-            raise ValueError(f"Extras and direct references are unsupported: {req_str!r}")
+        extras = frozenset()
+        if spec_str.startswith("["):
+            text, end, spec_str = spec_str[1:].partition("]")
+            names = [name.strip() for name in text.split(",")] if text.strip() else []
+            if not end or any(
+                not re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9_.-]*[a-zA-Z0-9])?", name)
+                for name in names
+            ):
+                raise ValueError(f"Invalid requirement extras: {req_str!r}")
+            extras = frozenset(map(canonical_name, names))
+            spec_str = spec_str.strip()
+        if spec_str.startswith("@"):
+            url = spec_str[1:].strip()
+            if not url or any(char.isspace() for char in url):
+                raise ValueError(f"Invalid direct reference: {req_str!r}")
+            return cls(name, marker=marker, raw=req_str, extras=extras, url=url)
         if spec_str.startswith("(") and spec_str.endswith(")"):
             spec_str = spec_str[1:-1].strip()
         if spec_str and any(
@@ -55,15 +88,15 @@ class Requirement:
             raise ValueError(f"Unsupported requirement specifier: {req_str!r}")
         specifier = SpecifierSet(spec_str) if spec_str else SpecifierSet()
 
-        return cls(name=name, specifier=specifier, marker=marker, raw=req_str)
+        return cls(name=name, specifier=specifier, marker=marker, raw=req_str, extras=extras)
 
     @classmethod
     def for_current_environment(
         cls, requirement: str, *, applies: Callable[[str], bool] = marker_applies
     ) -> Requirement | None:
         """Parse an active requirement, ignoring the syntax of inactive dependencies."""
-        _, separator, marker = requirement.partition(";")
-        if separator and not applies(marker):
+        _, marker = split_marker(requirement)
+        if marker is not None and not applies(marker):
             return None
         return cls.parse(requirement)
 
@@ -78,6 +111,16 @@ class Candidate:
     name: str
     version: BitPackedVersion
     dependencies: list[Requirement] = field(default_factory=list)
+    direct_url: str | None = field(default=None, kw_only=True)
+    provides_extras: frozenset[str] | None = field(default=None, kw_only=True)
+
+    def requirements_for(self, extras: frozenset[str], applies: MarkerCheck) -> list[Requirement]:
+        return [
+            req
+            for req in self.dependencies
+            if req.marker is None
+            or any(applies(req.marker, extra) for extra in ("", *sorted(extras)))
+        ]
 
     def __str__(self) -> str:
         return f"{self.name}=={self.version}"
@@ -118,10 +161,30 @@ class InMemoryProvider:
                 cands.sort(key=lambda c: c.version, reverse=True)
                 self._packages[safe_name] = cands
 
-    def add_package(self, name: str, version: str, dependencies: list[str] | None = None) -> None:
+    def add_package(
+        self,
+        name: str,
+        version: str,
+        dependencies: list[str] | None = None,
+        *,
+        optional_dependencies: Mapping[str, tuple[str, ...]] | None = None,
+    ) -> None:
         safe_name = canonical_name(name)
         deps = [Requirement.parse(d) for d in dependencies or []]
-        cand = Candidate(name=safe_name, version=BitPackedVersion(version), dependencies=deps)
+        if optional_dependencies is not None:
+            for group, declarations in optional_dependencies.items():
+                for declaration in declarations:
+                    value, marker = split_marker(declaration)
+                    condition = f"extra == '{canonical_name(group)}'"
+                    if marker is not None:
+                        condition = f"({marker}) and {condition}"
+                    deps.append(Requirement.parse(f"{value} ; {condition}"))
+        provides = (
+            frozenset(map(canonical_name, optional_dependencies))
+            if optional_dependencies is not None
+            else None
+        )
+        cand = Candidate(safe_name, BitPackedVersion(version), deps, provides_extras=provides)
         if safe_name not in self._packages:
             self._packages[safe_name] = []
         self._packages[safe_name].append(cand)
@@ -137,6 +200,7 @@ class ResolutionGraph:
     """Resolved dependency graph."""
 
     packages: dict[str, Candidate] = field(default_factory=dict)
+    selected_dependencies: dict[str, list[Requirement]] = field(default_factory=dict)
 
     def __contains__(self, name: str) -> bool:
         return canonical_name(name) in self.packages
@@ -148,7 +212,9 @@ class ResolutionGraph:
         return {
             name: {
                 "version": str(cand.version),
-                "dependencies": [str(d) for d in cand.dependencies],
+                "dependencies": [
+                    str(d) for d in self.selected_dependencies.get(name, cand.dependencies)
+                ],
             }
             for name, cand in sorted(self.packages.items())
         }
@@ -163,103 +229,152 @@ class CandidateUnavailable(ResolutionError):
 
 
 class Resolver:
-    """PubGrub-inspired backtracking dependency resolver."""
+    """Resolve requirements against a provider, backtracking on conflicts."""
 
     def __init__(
-        self,
-        provider: PackageProvider | None = None,
-        *,
-        applies: Callable[[str], bool] = marker_applies,
+        self, provider: PackageProvider | None = None, *, applies: MarkerCheck = _current_marker
     ) -> None:
         self.provider = provider or InMemoryProvider()
         self.applies = applies
 
     def resolve(self, root_requirements: list[str | Requirement]) -> ResolutionGraph:
-        """Resolve a list of root requirements into a consistent ResolutionGraph."""
-        # Evaluate conditional requirements before parsing optional extras or URLs.
-        constraints: dict[str, list[Requirement]] = {}
+        roots = []
         for root in root_requirements:
             if isinstance(root, str):
-                req = Requirement.for_current_environment(root, applies=self.applies)
+                parsed = Requirement.for_current_environment(root, applies=self.applies)
             else:
-                req = root if root.marker is None or self.applies(root.marker) else None
-            if req is None:
-                continue
-            constraints.setdefault(canonical_name(req.name), []).append(req)
+                parsed = root if root.marker is None or self.applies(root.marker, "") else None
+            if parsed is not None:
+                roots.append(parsed)
 
-        resolved: dict[str, Candidate] = {}
         failures: dict[str, str] = {}
-        success = self._backtrack(list(constraints), constraints, resolved, failures)
-        if not success:
+        result = self._search(roots, {}, failures, set())
+        if result is None:
             details = "; ".join(failures.values())
             raise ResolutionError(
                 f"Could not resolve dependencies for {root_requirements}: {details}"
             )
+        return result
 
-        return ResolutionGraph(packages=resolved)
+    def _search(self, roots, selected, failures, visited) -> ResolutionGraph | None:
+        constraints = {}
+        dependencies = {}
+        expanded = {}
+        for root in roots:
+            constraints.setdefault(canonical_name(root.name), []).append(root)
 
-    def _backtrack(
-        self,
-        queue: list[str],
-        constraints: dict[str, list[Requirement]],
-        resolved: dict[str, Candidate],
-        failures: dict[str, str],
-    ) -> bool:
-        if not queue:
-            return True
+        # A later dependency may request another extra on an already selected package.
+        # Expand again until the requested extras and reachable dependencies stabilize.
+        while True:
+            changed = False
+            for name in list(constraints):
+                candidate = selected.get(name)
+                if candidate is None:
+                    continue
+                extras = frozenset(extra for req in constraints[name] for extra in req.extras)
+                if expanded.get(name) == extras:
+                    continue
+                if candidate.provides_extras is not None and (
+                    missing := extras - candidate.provides_extras
+                ):
+                    failures[name] = (
+                        f"{candidate} does not provide extra(s): {', '.join(sorted(missing))}"
+                    )
+                    return None
+                try:
+                    active = candidate.requirements_for(extras, self.applies)
+                except CandidateUnavailable as error:
+                    failures[name] = str(error)
+                    return None
+                for req in active:
+                    pending = constraints.setdefault(canonical_name(req.name), [])
+                    if req not in pending:
+                        pending.append(req)
+                dependencies[name] = active
+                expanded[name] = extras
+                changed = True
+            if not changed:
+                break
 
-        current_pkg = queue[0]
-        remaining_queue = queue[1:]
+        selected = {name: candidate for name, candidate in selected.items() if name in constraints}
+        key = tuple(sorted((name, id(candidate)) for name, candidate in selected.items()))
+        if key in visited:
+            return None
+        visited.add(key)
+        try:
+            return self._choose(roots, selected, constraints, dependencies, failures, visited)
+        finally:
+            visited.remove(key)
 
-        # Filter candidates matching all constraints for current_pkg
-        active_constraints = constraints.get(current_pkg, [])
-        all_candidates = self.provider.get_candidates(current_pkg)
-        matching_candidates = [
-            c
-            for c in all_candidates
-            if all(req.specifier.contains(c.version) for req in active_constraints)
+    def _choose(self, roots, selected, constraints, dependencies, failures, visited):
+        for name, candidate in selected.items():
+            requirements = constraints[name]
+            urls = {req.url for req in requirements if req.url is not None}
+            if urls and urls != {candidate.direct_url}:
+                if len(urls) == 1:
+                    return self._try_candidates(
+                        name, roots, selected, requirements, failures, visited
+                    )
+                failures[name] = f"Conflicting direct references for {name}"
+                return None
+            if (candidate.direct_url and not urls) or not all(
+                req.specifier.contains(candidate.version) for req in requirements
+            ):
+                failures[name] = f"{candidate} conflicts with {', '.join(map(str, requirements))}"
+                return None
+
+        pending = [name for name in constraints if name not in selected]
+        if not pending:
+            return ResolutionGraph(selected, dependencies)
+        # A package that is absent from the index may still be supplied by a
+        # direct reference declared in another pending package's metadata.
+        for name in pending:
+            candidates = self._candidates(name, constraints[name], failures)
+            if candidates:
+                return self._try_candidates(
+                    name, roots, selected, constraints[name], failures, visited, candidates
+                )
+        return None
+
+    def _candidates(self, name, requirements, failures):
+        urls = {req.url for req in requirements if req.url is not None}
+        if urls:
+            if len(urls) != 1:
+                failures[name] = f"Conflicting direct references for {name}"
+                return []
+            direct = getattr(self.provider, "get_direct_candidate", None)
+            try:
+                candidate = direct(name, next(iter(urls))) if direct is not None else None
+            except CandidateUnavailable as error:
+                failures[name] = str(error)
+                return []
+            if candidate is None:
+                failures[name] = f"No supported direct wheel for {name}"
+                return []
+            candidates = [candidate]
+        else:
+            candidates = self.provider.get_candidates(name)
+        candidates = [
+            candidate
+            for candidate in candidates
+            if all(req.specifier.contains(candidate.version) for req in requirements)
         ]
+        if not candidates:
+            failures[name] = f"no matching candidate for {', '.join(map(str, requirements))}"
+        return candidates
 
-        if not matching_candidates:
-            requirements = ", ".join(str(req) for req in active_constraints)
-            failures.setdefault(current_pkg, f"no matching candidate for {requirements}")
-            return False
-
-        for candidate in matching_candidates:
+    def _try_candidates(
+        self, name, roots, selected, requirements, failures, visited, candidates=None
+    ):
+        if candidates is None:
+            candidates = self._candidates(name, requirements, failures)
+        for candidate in candidates:
             try:
                 candidate = candidate.prepare()
             except CandidateUnavailable as error:
-                failures.setdefault(current_pkg, str(error))
+                failures[name] = str(error)
                 continue
-            # Speculatively assign candidate
-            resolved[current_pkg] = candidate
-
-            # Add candidate's dependencies to constraints
-            new_constraints: dict[str, list[Requirement]] = {
-                k: list(v) for k, v in constraints.items()
-            }
-            new_queue = list(remaining_queue)
-            conflict = False
-
-            for dep in candidate.dependencies:
-                if dep.marker is not None and not self.applies(dep.marker):
-                    continue
-                dep_name = canonical_name(dep.name)
-                new_constraints.setdefault(dep_name, []).append(dep)
-
-                # Check if already resolved package satisfies this new constraint
-                if dep_name in resolved:
-                    if not dep.specifier.contains(resolved[dep_name].version):
-                        failures.setdefault(dep_name, f"{candidate} requires {dep}")
-                        conflict = True
-                        break
-                elif dep_name not in new_queue:
-                    new_queue.append(dep_name)
-
-            if not conflict and self._backtrack(new_queue, new_constraints, resolved, failures):
-                return True
-
-            # Backtrack
-            del resolved[current_pkg]
-
-        return False
+            result = self._search(roots, selected | {name: candidate}, failures, visited)
+            if result is not None:
+                return result
+        return None

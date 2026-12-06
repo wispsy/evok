@@ -11,6 +11,8 @@ from collections.abc import Mapping
 
 from evok.pep440 import SpecifierSet
 
+_EXTRA_NAME = re.compile(r"[-_.]+")
+
 _TOKEN = re.compile(
     r"""\s*(?:(?P<string>"[^"\r\n]*"|'[^'\r\n]*')|(?P<word>[a-zA-Z_]+)|(?P<op>===|==|!=|<=|>=|~=|[<>()]))"""
 )
@@ -86,6 +88,8 @@ def marker_applies(marker: str, environment: Mapping[str, str] | None = None) ->
             op += " " + consume()
         right = consume()
         lhs, rhs = value(left), value(right)
+        if "extra" in (left, right):
+            lhs, rhs = (_EXTRA_NAME.sub("-", field).lower() for field in (lhs, rhs))
         if op == "in":
             return lhs in rhs
         if op == "not in":

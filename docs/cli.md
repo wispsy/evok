@@ -182,8 +182,12 @@ Evok supports universal Python 3 wheels and compatible CPython platform wheels
 with a SHA256 advertised by a JSON Simple index. Platform selection covers
 macOS arm64, x86-64 and universal2, and glibc Linux x86-64 and AArch64. It checks
 Python requirements, ABI and platform tags, and base dependency markers for the
-current interpreter. It skips yanked releases. Source builds, requested extras,
-and direct references are outside this release’s resolution scope.
+current interpreter. It skips yanked releases. Evok resolves extras requested
+by project declarations or wheel metadata. Direct references can select a
+compatible wheel over HTTPS (or loopback HTTP) with a `#sha256=` fragment.
+The lock records the wheel's URL and digests, and installation records its
+origin in `direct_url.json`. Requirements that need source builds, local paths,
+or VCS checkouts are outside this release's resolution scope.
 
 ### `ev install [directory]`
 

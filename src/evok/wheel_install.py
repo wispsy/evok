@@ -7,6 +7,7 @@ import configparser
 import csv
 import hashlib
 import io
+import json
 import os
 import re
 import shlex
@@ -19,7 +20,7 @@ from dataclasses import dataclass
 from email.parser import BytesParser
 from pathlib import Path, PurePosixPath
 
-from evok.metadata import parse_metadata_bytes
+from evok.metadata import _validate_index_url, parse_metadata_bytes
 from evok.pep440 import BitPackedVersion
 from evok.resolver import canonical_name
 from evok.wheel_tags import HostTags, WheelName
@@ -196,12 +197,17 @@ def _destinations(files, record):
     return destinations, sorted(directories, key=lambda path: (len(path.parts), path))
 
 
-def plan_wheel_install(environment: Path | str, filename: str, content: bytes) -> WheelInstallPlan:
+def plan_wheel_install(
+    environment: Path | str, filename: str, content: bytes, *, origin: str | None = None
+) -> WheelInstallPlan:
     """Verify a wheel and describe each file placement before changing the environment."""
     name = WheelName.parse(filename)
     host = HostTags.current()
     if name is None or host.preference(name.tags) is None:
         raise ValueError(f"Wheel is incompatible with this interpreter: {filename}")
+    if origin is not None:
+        _validate_index_url(origin)
+    digest = hashlib.sha256(content).hexdigest()
     root = Path(environment).resolve()
     schemes = _schemes(root, name)
     launcher = _launcher(root / schemes["scripts"] / "python")
@@ -242,7 +248,7 @@ def plan_wheel_install(environment: Path | str, filename: str, content: bytes) -
 
         files = []
         for path, info in entries.items():
-            if path in {original_record, dist_info + "/INSTALLER"}:
+            if path in {original_record, dist_info + "/INSTALLER", dist_info + "/direct_url.json"}:
                 continue
             first, *parts = _parts(path)
             executable = bool(info.external_attr >> 16 & 0o111)
@@ -265,11 +271,16 @@ def plan_wheel_install(environment: Path | str, filename: str, content: bytes) -
             files.append(WheelInstallFile(target, path, executable, generated))
         files.extend(_entry_scripts(archive, dist_info, schemes, launcher))
         files.append(WheelInstallFile(library / dist_info / "INSTALLER", None, generated=b"evok\n"))
+        if origin is not None:
+            provenance = json.dumps({"url": origin, "archive_info": {"hashes": {"sha256": digest}}})
+            files.append(
+                WheelInstallFile(
+                    library / dist_info / "direct_url.json", None, generated=provenance.encode()
+                )
+            )
     record = library / original_record
     _destinations(files, record)
-    return WheelInstallPlan(
-        root, hashlib.sha256(content).hexdigest(), tuple(files), record, library
-    )
+    return WheelInstallPlan(root, digest, tuple(files), record, library)
 
 
 def execute_wheel_install(plan: WheelInstallPlan, content: bytes) -> None:
