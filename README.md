@@ -17,6 +17,7 @@ covers universal and supported platform wheels.
 
 - **Package Index Resolution**: Selects compatible wheels from the JSON Simple API, including transitive dependencies.
 - **Project Installation**: Inspect exact wheel hashes with `ev install --dry-run`, then install into `.evok/venv`.
+- **Workspaces**: Use a shared lock and environment for editable local projects, select dependency groups, and build in dependency order.
 - **In-Process Import Hooks**: Load modules from selected directories with scoped `sys.meta_path` hooks.
 - **AST Dependency Scanner**: Compare static imports with declared dependencies.
 - **Programmable Builds**: Inspect a typed project, preview its distribution files with `ev build --dry-run`, or build pure-Python wheels and sdists with [Evok Build](packages/evok-build/README.md).
@@ -43,8 +44,8 @@ brew install evok
 
 #### Option 2: PyPI (`uv` / `pip`)
 
-Evok runs on Python 3.12+ on Linux and macOS. Building Evok uses the published
-`evok-build==0.1.0`. Evok installs project wheels with its native installer.
+Evok runs on Python 3.12+ on Linux and macOS. Both distributions build with
+the checked-in Evok Build backend. Evok installs project wheels with its native installer.
 See [release qualification](docs/releasing.md)
 for the artifact checks.
 
@@ -57,6 +58,21 @@ uv pip install evok
 # Or via pip
 pip install evok
 ```
+
+#### Option 3: Source checkout
+
+From the repository root, bootstrap both packages as editable workspace projects
+and install the test tools.
+
+```sh
+PYTHONPATH=src:packages/evok-build/src python3 -m evok install --group test
+.evok/venv/bin/ev workspace graph --build
+.evok/venv/bin/ev build --workspace
+.evok/venv/bin/python -m pytest
+```
+
+Use [the workspace CLI guide](docs/cli.md#ev-workspace-graph-directory) to
+declare members in another repository.
 
 ### Command-Line Usage (`ev` / `evok`)
 

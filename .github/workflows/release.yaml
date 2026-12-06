@@ -36,7 +36,14 @@ jobs:
         with:
           version: '0.13.9'
           python-version: '3.12'
-      - run: uv build --no-sources --package "$DISTRIBUTION" --out-dir dist
+      - run: uv python install 3.12
+      - run: |
+          case "$DISTRIBUTION" in
+            evok-build) source=packages/evok-build ;;
+            evok) source=. ;;
+            *) exit 1 ;;
+          esac
+          uv build --offline --no-sources "$source" --out-dir dist
         env:
           DISTRIBUTION: ${{ steps.selection.outputs.distribution }}
       - name: Validate selected release identity and payload

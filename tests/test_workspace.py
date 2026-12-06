@@ -1,0 +1,132 @@
+import pytest
+
+from evok.cli import main
+from evok.lockfile import Lockfile, plan_sync
+from evok.workspace import Workspace
+
+
+def write_project(path, name, dependencies=(), *, workspace=None):
+    path.mkdir(parents=True, exist_ok=True)
+    config = path / "pyproject.toml"
+    text = f'[project]\nname = "{name}"\nversion = "1.0"\ndependencies = {list(dependencies)!r}\n'
+    if workspace is not None:
+        text += f"\n[tool.evok.workspace]\nmembers = {list(workspace)!r}\n"
+    config.write_text(text)
+    package = path / "src" / name.lower().replace("-", "_").replace(".", "_")
+    package.mkdir(parents=True, exist_ok=True)
+    (package / "__init__.py").touch()
+    return config
+
+
+def test_workspace_discovers_members_and_orders_active_edges(tmp_path, capsys):
+    write_project(tmp_path, "app", ("local_lib>=1",), workspace=("packages/*",))
+    lib = tmp_path / "packages/lib"
+    write_project(lib, "local-lib", ('app; python_version < "2"',))
+    unrelated = tmp_path / "unrelated"
+    write_project(unrelated, "another")
+    assert Workspace.discover(unrelated) is None
+
+    workspace = Workspace.discover(lib / "src")
+    assert workspace.root == tmp_path
+    assert workspace.graph().order(("APP",)) == ("local-lib", "app")
+    assert main(["workspace", "graph", str(lib)]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "local-lib (packages/lib)",
+        "app (.) -> local-lib",
+    ]
+
+
+def test_workspace_reports_cycles_conflicts_and_duplicate_names(tmp_path):
+    write_project(tmp_path, "app", ("lib",), workspace=("packages/*",))
+    lib = tmp_path / "packages/lib"
+    write_project(lib, "lib", ("app",))
+    with pytest.raises(ValueError, match="app -> lib -> app"):
+        Workspace.discover(lib).graph().order()
+
+    write_project(lib, "lib", ("app>=2",))
+    with pytest.raises(ValueError, match="workspace provides app==1.0"):
+        Workspace.discover(lib).graph()
+
+    write_project(lib, "APP")
+    with pytest.raises(ValueError, match="Duplicate workspace project name"):
+        Workspace.discover(tmp_path)
+
+
+def test_workspace_requires_members_to_stay_under_root(tmp_path):
+    config = tmp_path / "pyproject.toml"
+    config.write_text('[tool.evok.workspace]\nmembers = ["../outside"]\n')
+    with pytest.raises(ValueError, match="Invalid workspace member path"):
+        Workspace.discover(tmp_path)
+
+
+def test_workspace_lock_sync_and_live_edits_from_member(wheel_index, tmp_path, capfd):
+    member = tmp_path / "packages" / "library"
+    manifest = write_project(member, "local-lib")
+    root = tmp_path / "pyproject.toml"
+    root.write_text(
+        '[tool.evok.workspace]\nmembers = ["packages/*"]\n'
+        '[dependency-groups]\ndev = ["external-pkg"]\n'
+    )
+    wheel_index.add("local-lib", "9.0")
+    wheel = wheel_index.add("external-pkg", "1.0", ["local-lib<2"])
+
+    assert main(["lock", str(member), "--index-url", wheel_index.url, "--group", "dev"]) == 0
+    lock = tmp_path / "evok.lock"
+    assert not (member / "evok.lock").exists()
+    receipt = lock.read_text()
+    assert Lockfile.from_json(receipt).to_json() == receipt
+    plan = plan_sync(member)
+    assert [entry.url for entry in plan.wheels] == [wheel]
+    assert [(item.name, item.path) for item in plan.editables] == [
+        ("local-lib", "packages/library")
+    ]
+    assert all("/simple/local-lib/" not in request for request in wheel_index.requests)
+
+    wheel_index.requests.clear()
+    assert main(["sync", str(member), "--dry-run"]) == 0
+    assert not (tmp_path / ".evok").exists()
+    assert not wheel_index.requests
+    assert main(["sync", str(member)]) == 0
+    environment = (tmp_path / ".evok" / "venv").resolve()
+    assert wheel_index.requests == [wheel]
+
+    source = member / "src/local_lib/__init__.py"
+    script = member / "use.py"
+    script.write_text("from local_lib import greeting\nprint(greeting)\n")
+    source.write_text('greeting = "live edit"\n')
+    assert main(["run", str(script)]) == 0
+    assert capfd.readouterr().out.splitlines()[-1] == "live edit"
+    assert lock.read_text() == receipt
+    assert (tmp_path / ".evok" / "venv").resolve() == environment
+    assert not (member / ".evok").exists()
+
+    manifest.write_text(manifest.read_text().replace('"1.0"', '"1.1"'))
+    assert main(["sync", str(member)]) == 1
+    assert "stale" in capfd.readouterr().err
+    assert (tmp_path / ".evok" / "venv").resolve() == environment
+
+
+def test_workspace_builds_selected_project_and_local_build_requirements(tmp_path, capsys):
+    app = write_project(tmp_path, "app", workspace=("packages/*",))
+    app.write_text(app.read_text() + '\n[build-system]\nrequires = ["local-backend"]\n')
+    backend = tmp_path / "packages/backend"
+    write_project(backend, "local-backend")
+    write_project(tmp_path / "packages/other", "other")
+
+    args = ["build", str(backend), "--package", "app"]
+    assert main([*args, "--dry-run"]) == 0
+    output = capsys.readouterr().out
+    assert output.index("local_backend-1.0") < output.index("app-1.0")
+    assert "other-1.0" not in output
+    dist = tmp_path / "dist"
+    assert not dist.exists()
+
+    assert main(args) == 0
+    assert sorted(path.name for path in dist.iterdir()) == [
+        "app-1.0-py3-none-any.whl",
+        "app-1.0.tar.gz",
+        "local_backend-1.0-py3-none-any.whl",
+        "local_backend-1.0.tar.gz",
+    ]
+    assert main(["build", str(backend), "--workspace", "--dry-run"]) == 0
+    assert "other-1.0" in capsys.readouterr().out
