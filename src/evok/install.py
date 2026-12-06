@@ -13,8 +13,6 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from evok_build import Builder
-
 from evok.dependency_groups import group_requirements, project_requirements
 from evok.index import PyPIProvider, WheelCandidate, WheelFile
 from evok.metadata import PyPISimpleClient
@@ -24,7 +22,7 @@ from evok.project_env import ProjectEnvironments
 from evok.project_files import project_mutex
 from evok.resolver import Candidate, InMemoryProvider, Resolver
 from evok.wheel_install import execute_wheel_install, plan_wheel_install
-from evok.workspace import Workspace
+from evok.workspace import Workspace, workspace_builder
 
 
 @dataclass(frozen=True)
@@ -38,11 +36,7 @@ class EditableProject:
     @classmethod
     def inspect(cls, name: str, root: Path, project: Project) -> EditableProject:
         relative = project.root.relative_to(root)
-        if project.build_system.backend not in (None, "evok_build.backend", "uv_build"):
-            raise ValueError(
-                f"Unsupported editable build backend for {name}: {project.build_system.backend}"
-            )
-        builder = Builder(project)
+        builder = workspace_builder(project)
         paths = {entry.path for entry in builder.plan("editable").files}
         paths.add(Path("pyproject.toml"))
         readme = project.config["project"].get("readme")
@@ -213,7 +207,7 @@ def _provision(plan: InstallPlan, store: ProjectEnvironments) -> Path:
             project = Project.load(store.root / editable.path)
             if EditableProject.inspect(editable.name, store.root, project) != editable:
                 raise ValueError(f"Editable project changed before installation: {editable.name}")
-            builder = Builder(project)
+            builder = workspace_builder(project)
             with tempfile.TemporaryDirectory(prefix="evok-editable-") as directory:
                 artifact = builder.execute(builder.plan("editable"), directory)
                 content = artifact.path.read_bytes()

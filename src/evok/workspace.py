@@ -8,10 +8,19 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
 
+from evok_build import Builder
+
 from evok.dependency_groups import project_requirements
 from evok.pep440 import BitPackedVersion
 from evok.project import Project
 from evok.resolver import Requirement, canonical_name, dependency_name
+
+
+def workspace_builder(project: Project) -> Builder:
+    backend = project.build_system.backend
+    if backend not in (None, "evok_build.backend", "uv_build"):
+        raise ValueError(f"Unsupported workspace build backend for {project.name}: {backend}")
+    return Builder(project)
 
 
 def _workspace_table(project: Project) -> Mapping | None:
@@ -119,8 +128,10 @@ class Workspace:
             table = _workspace_table(project)
             if table is not None:
                 projects = _member_projects(project, table)
-                if closest is None or closest == project.root or any(
-                    member.root == closest for member in projects.values()
+                if (
+                    closest is None
+                    or closest == project.root
+                    or any(member.root == closest for member in projects.values())
                 ):
                     return cls(project, projects)
                 return None

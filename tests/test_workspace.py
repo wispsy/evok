@@ -104,3 +104,29 @@ def test_workspace_lock_sync_and_live_edits_from_member(wheel_index, tmp_path, c
     assert main(["sync", str(member)]) == 1
     assert "stale" in capfd.readouterr().err
     assert (tmp_path / ".evok" / "venv").resolve() == environment
+
+
+def test_workspace_builds_selected_project_and_local_build_requirements(tmp_path, capsys):
+    app = write_project(tmp_path, "app", workspace=("packages/*",))
+    app.write_text(app.read_text() + '\n[build-system]\nrequires = ["local-backend"]\n')
+    backend = tmp_path / "packages/backend"
+    write_project(backend, "local-backend")
+    write_project(tmp_path / "packages/other", "other")
+
+    args = ["build", str(backend), "--package", "app"]
+    assert main([*args, "--dry-run"]) == 0
+    output = capsys.readouterr().out
+    assert output.index("local_backend-1.0") < output.index("app-1.0")
+    assert "other-1.0" not in output
+    dist = tmp_path / "dist"
+    assert not dist.exists()
+
+    assert main(args) == 0
+    assert sorted(path.name for path in dist.iterdir()) == [
+        "app-1.0-py3-none-any.whl",
+        "app-1.0.tar.gz",
+        "local_backend-1.0-py3-none-any.whl",
+        "local_backend-1.0.tar.gz",
+    ]
+    assert main(["build", str(backend), "--workspace", "--dry-run"]) == 0
+    assert "other-1.0" in capsys.readouterr().out

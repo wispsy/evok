@@ -71,6 +71,8 @@ def cmd_build(args: argparse.Namespace) -> int:
 
     project_dir = Path(args.path or ".").resolve()
     dist_dir = Path(args.dist or (project_dir / "dist")).resolve()
+    if args.workspace or args.package:
+        return cmd_build_workspace(args, project_dir)
     if args.target == "macos-app":
         import subprocess
 
@@ -112,6 +114,31 @@ def cmd_build(args: argparse.Namespace) -> int:
             build_zipapp(src_dir, zipapp_path)
             print(f"Built standalone zipapp: {zipapp_path.name} -> {zipapp_path}")
 
+    return 0
+
+
+def cmd_build_workspace(args: argparse.Namespace, directory: Path) -> int:
+    from evok.builder import execute_workspace_build, plan_workspace_build
+    from evok.workspace import Workspace
+
+    try:
+        if args.target or args.zipapp:
+            raise ValueError("Workspace builds produce wheels and source distributions")
+        workspace = Workspace.discover(directory)
+        if workspace is None:
+            raise ValueError(f"No Evok workspace found at {directory}")
+        dist = Path(args.dist or (workspace.root / "dist")).resolve()
+        plans = plan_workspace_build(workspace, tuple(args.package))
+        if args.dry_run:
+            for _, plan in plans:
+                root = plan.project_root.relative_to(workspace.root)
+                print(f"Would build {plan.target}: {dist / plan.filename} from {root}")
+        else:
+            for artifact in execute_workspace_build(plans, dist):
+                print(f"Built {artifact.target}: {artifact.path}")
+    except (OSError, TypeError, ValueError) as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return 1
     return 0
 
 
@@ -294,7 +321,9 @@ def cmd_install(args: argparse.Namespace) -> int:
                 print(f"  {editable.name} (editable from {editable.path})")
         else:
             with locked_environment(args.path, update=update) as (plan, _):
-                message = f"Environment ready at {plan.environment} with {len(plan.wheels)} wheel(s)"
+                message = (
+                    f"Environment ready at {plan.environment} with {len(plan.wheels)} wheel(s)"
+                )
                 if plan.editables:
                     message += f" and {len(plan.editables)} editable project(s)"
                 print(message)
@@ -473,6 +502,13 @@ def main(argv: list[str] | None = None) -> int:
     p_build.add_argument("--dist", help="Output directory")
     p_build.add_argument("--target", choices=("macos-app",), help="Build an application target")
     p_build.add_argument("--dry-run", action="store_true", help="Show the planned build files")
+    p_build.add_argument("--workspace", action="store_true", help="Build all workspace projects")
+    p_build.add_argument(
+        "--package",
+        action="append",
+        default=[],
+        help="Build a workspace project and its dependencies",
+    )
     p_build.add_argument(
         "--zipapp", action="store_true", help="Also generate executable .pyz zipapp"
     )
@@ -519,7 +555,9 @@ def main(argv: list[str] | None = None) -> int:
         "--index-url", default="https://pypi.org/simple/", help="JSON Simple API URL"
     )
     p_install.add_argument("--dry-run", action="store_true", help="Show selected wheels and hashes")
-    p_install.add_argument("--group", action="append", default=[], help="Include a dependency group")
+    p_install.add_argument(
+        "--group", action="append", default=[], help="Include a dependency group"
+    )
 
     p_lock = subparsers.add_parser("lock", help="Resolve and record an exact dependency selection")
     p_lock.add_argument("path", nargs="?", default=".", help="Project directory")
