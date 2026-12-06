@@ -13,6 +13,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from evok.environment_integrity import verify
 from evok.project_files import project_mutex, replace_project_file
 
 _ENV_NAME = re.compile(r"env-[a-z0-9_]{8}")
@@ -38,6 +39,7 @@ class InstalledEnvironment:
     path: Path
     identity: str | None
     created_at: float
+    integrity: dict | None = None
 
     @property
     def name(self) -> str:
@@ -89,7 +91,7 @@ class ProjectEnvironments:
                 and isinstance(created, (int, float))
                 and math.isfinite(created)
             ):
-                return InstalledEnvironment(path, identity, created)
+                return InstalledEnvironment(path, identity, created, data.get("integrity"))
         except (KeyError, TypeError, ValueError):
             pass
         return None
@@ -116,8 +118,15 @@ class ProjectEnvironments:
         active = self.active()
         if path == active:
             return path
-        previous = active.name if active is not None else ""
-        replace_project_file(path / _PREVIOUS, previous.encode())
+        previous = active
+        if active is not None and not self._can_activate(active):
+            previous = self.previous(active)
+            if previous is not None and not self._can_activate(previous):
+                previous = None
+        replace_project_file(path / _PREVIOUS, (previous.name if previous else "").encode())
+        return self._switch(path)
+
+    def _switch(self, path: Path) -> Path:
         # Relative to the link's final location so console scripts keep the actual venv path.
         activation = path / ".activate-venv"
         activation.unlink(missing_ok=True)
@@ -125,20 +134,28 @@ class ProjectEnvironments:
         activation.replace(self.link)
         return path
 
-    def _complete(self, path: Path, identity: str) -> None:
-        receipt = json.dumps({"identity": identity, "created": time.time()}).encode()
-        replace_project_file(path / _RECEIPT, receipt)
+    def _complete(self, path: Path, identity: str, integrity: dict) -> None:
+        receipt = {"identity": identity, "created": time.time(), "integrity": integrity}
+        replace_project_file(path / _RECEIPT, json.dumps(receipt).encode())
+
+    def _can_activate(self, path: Path) -> bool:
+        environment = self._read(path)
+        return environment is not None and (
+            environment.integrity is None or verify(path, environment.integrity)
+        )
 
     def activate(self, name: str) -> Path:
         with project_mutex(self.root):
             if not _ENV_NAME.fullmatch(name) or self._read(self.state / name) is None:
                 raise ValueError(f"Unknown Evok environment: {name}")
+            if not self._can_activate(self.state / name):
+                raise ValueError(f"Evok environment has damaged files: {name}")
             return self._activate(self.state / name)
 
     def rollback(self) -> Path:
         with project_mutex(self.root):
             previous = self.previous(self.active())
-            if previous is None:
+            if previous is None or not self._can_activate(previous):
                 raise ValueError("No previous Evok environment is available")
             return self._activate(previous)
 

@@ -1,6 +1,9 @@
 import subprocess
 
+import pytest
+
 from evok.cli import main
+from evok.project_env import ProjectEnvironments
 
 
 def test_install_project_and_keep_live_environment_on_failure(wheel_index, tmp_path, capsys):
@@ -48,8 +51,6 @@ def test_install_project_and_keep_live_environment_on_failure(wheel_index, tmp_p
 def test_install_removes_an_environment_when_installation_fails(wheel_index, tmp_path, monkeypatch):
     import venv
 
-    import pytest
-
     from evok.install import execute_install, plan_install
 
     (tmp_path / "pyproject.toml").write_text('[project]\nname = "consumer"\nversion = "1"\n')
@@ -69,3 +70,67 @@ def test_install_removes_an_environment_when_installation_fails(wheel_index, tmp
         execute_install(plan)
     assert plan.environment.resolve(strict=True) == active
     assert list(plan.environment.parent.glob("env-*")) == [active]
+
+
+@pytest.mark.parametrize("damage", ["missing", "modified", "record"])
+def test_sync_repairs_damaged_environment(wheel_index, tmp_path, damage):
+    wheel_index.add("example-pkg", "1.0")
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname="consumer"\ndependencies=["example-pkg"]\n'
+    )
+    assert main(["install", str(tmp_path), "--index-url", wheel_index.url]) == 0
+    store = ProjectEnvironments(tmp_path)
+    old = store.active()
+    if damage == "record":
+        next(old.glob("lib/python*/site-packages/*.dist-info/RECORD")).unlink()
+    else:
+        source = next(old.glob("lib/python*/site-packages/example_pkg/__init__.py"))
+        if damage == "missing":
+            source.unlink()
+        else:
+            source.write_bytes(b"x" * source.stat().st_size)
+
+    wheel_index.requests.clear()
+    assert main(["sync", str(tmp_path)]) == 0
+    assert store.active() != old
+    assert store.previous(store.active()) is None
+    assert not wheel_index.requests
+    with pytest.raises(ValueError, match="damaged files"):
+        store.activate(old.name)
+
+
+@pytest.mark.parametrize("damage_replacement", [False, True])
+def test_sync_recovers_an_interrupted_lock_and_activation(
+    wheel_index, tmp_path, capsys, monkeypatch, damage_replacement
+):
+    wheel_index.add("example-pkg", "1.0")
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname="consumer"\ndependencies=["example-pkg"]\n'
+    )
+    args = ["install", str(tmp_path), "--index-url", wheel_index.url]
+    assert main(args) == 0
+    store = ProjectEnvironments(tmp_path)
+    old = store.active()
+    lock = tmp_path / "evok.lock"
+    previous_lock = lock.read_bytes()
+    wheel_index.add("example-pkg", "2.0")
+
+    def interrupt(self, path):
+        raise OSError("interrupted before activation")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ProjectEnvironments, "_activate", interrupt)
+        assert main(args) == 1
+    assert "interrupted before activation" in capsys.readouterr().err
+    assert store.active() == old
+    assert lock.read_bytes() != previous_lock
+    assert main(["sync", str(tmp_path), "--dry-run"]) == 1
+    assert "Interrupted installation" in capsys.readouterr().err
+
+    replacement = next(env.path for env in store.installed() if env.path != old)
+    if damage_replacement:
+        next(replacement.glob("lib/python*/site-packages/*.dist-info/RECORD")).unlink()
+    assert main(["sync", str(tmp_path)]) == 0
+    assert store.active() == (old if damage_replacement else replacement)
+    assert (lock.read_bytes() == previous_lock) is damage_replacement
+    assert not (store.state / ".evok-install-transaction.json").exists()

@@ -8,7 +8,7 @@ verified wheel archives by SHA256.
 
 ## Provisioning one wheel
 
-Measured on an Apple M2 Pro (arm64 macOS 27.2.1), CPython 3.14.7, with 20 samples
+Measured with Evok 0.5 on an Apple M2 Pro (arm64 macOS 27.2.1), CPython 3.14.7, with 20 samples
 per case. The fixture wheel contains 128 generated Python modules and is
 106,213 bytes compressed.
 
@@ -26,5 +26,6 @@ The benchmark times `execute_install()` in one Python process. Each sample
 starts with its own cache directory, uses a second project directory for the
 cached install, then replays that project's plan. The timings exclude fixture
 construction, dependency resolution, CLI startup, and remote network latency.
+Evok 0.6 adds file integrity verification to the completed-environment case.
 Comparative pip and uv results require equivalent workloads and separate
 measurements.
