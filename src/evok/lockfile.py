@@ -9,7 +9,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from evok.dependency_groups import normalize_groups
+from evok.dependency_groups import group_requirements, normalize_groups
 from evok.index import WheelFile
 from evok.install import EditableProject, InstallInputs, InstallPlan, _provision, _resolve_install
 from evok.markers import marker_environment
@@ -168,13 +168,33 @@ class Lockfile:
 
     def _check_inputs(self, inputs: InstallInputs) -> None:
         if (
-            self.dependencies != inputs.requirements
-            or self.requires_python != inputs.project.metadata.requires_python
+            self.requires_python != inputs.project.metadata.requires_python
             or self.editables != inputs.editables
+            or not self._matches_requirements(inputs)
         ):
             raise ValueError("evok.lock is stale for this project; run ev lock")
         if dict(self.target) != marker_environment():
             raise ValueError("evok.lock targets a different interpreter or platform; run ev lock")
+
+    def _matches_requirements(self, inputs: InstallInputs) -> bool:
+        if self.dependencies == inputs.requirements:
+            return True
+
+        # Evok 0.5.0 recorded base requirements twice for each project without
+        # selected groups, plus an extra copy for the root of an ungrouped workspace.
+        if not inputs.locals:
+            return not self.groups and self.dependencies == inputs.requirements * 2
+        root_requirements = (
+            group_requirements(inputs.project, self.groups)
+            if self.groups
+            else inputs.project.metadata.dependencies
+        )
+        legacy_requirements = root_requirements + tuple(
+            requirement
+            for _, member in inputs.locals
+            for requirement in member.metadata.dependencies * 2
+        )
+        return self.dependencies == legacy_requirements
 
     def install_plan(self, project: Project | Path | str) -> InstallPlan:
         inputs = InstallInputs.load(project, self.groups)

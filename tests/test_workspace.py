@@ -1,7 +1,9 @@
+from dataclasses import replace
+
 import pytest
 
 from evok.cli import main
-from evok.lockfile import Lockfile, plan_sync
+from evok.lockfile import Lockfile, plan_lock, plan_sync
 from evok.workspace import Workspace
 
 
@@ -57,6 +59,23 @@ def test_workspace_requires_members_to_stay_under_root(tmp_path):
     config.write_text('[tool.evok.workspace]\nmembers = ["../outside"]\n')
     with pytest.raises(ValueError, match="Invalid workspace member path"):
         Workspace.discover(tmp_path)
+
+
+@pytest.mark.parametrize("groups", [(), ("test",)])
+def test_workspace_lock_includes_each_projects_requirements_once(wheel_index, tmp_path, groups):
+    config = write_project(tmp_path, "app", ("local-lib",), workspace=("packages/*",))
+    config.write_text(config.read_text() + '\n[dependency-groups]\ntest = ["tools"]\n')
+    write_project(tmp_path / "packages/library", "local-lib", ("base",))
+    wheel_index.add("base", "1.0")
+    wheel_index.add("tools", "1.0")
+
+    lock = plan_lock(tmp_path, index_url=wheel_index.url, groups=groups)
+    assert lock.dependencies == (("tools",) if groups else ()) + ("base", "local-lib")
+
+    prefix = ("tools",) if groups else ("local-lib",)
+    legacy = replace(lock, dependencies=prefix + ("base", "base", "local-lib", "local-lib"))
+    (tmp_path / "evok.lock").write_text(legacy.to_json())
+    assert plan_sync(tmp_path).wheels == lock.wheels
 
 
 def test_workspace_lock_sync_and_live_edits_from_member(wheel_index, tmp_path, capfd):

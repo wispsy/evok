@@ -18,7 +18,7 @@ def project_requirements(project: Project, groups: tuple[str, ...] = ()) -> tupl
 
 def group_requirements(project: Project, groups: tuple[str, ...]) -> tuple[str, ...]:
     if not groups:
-        return project.metadata.dependencies
+        return ()
 
     table = project.config.get("dependency-groups", {})
     if not isinstance(table, Mapping):
