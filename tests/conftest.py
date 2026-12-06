@@ -16,7 +16,7 @@ class WheelIndex:
         self.responses = {}
         self.requests = []
 
-    def add(self, name, version, dependencies=(), *, sidecar=True, **attributes):
+    def add(self, name, version, dependencies=(), *, sidecar=True, extras=None, **attributes):
         module = name.replace("-", "_")
         project = self.root / f"{name}-{version}"
         source = project / "src" / module
@@ -27,6 +27,11 @@ class WheelIndex:
             f"dependencies = {json.dumps(dependencies)}\n"
             f'[project.scripts]\n{name} = "{module}:main"\n'
         )
+        if extras:
+            with (project / "pyproject.toml").open("a") as config:
+                config.write("\n[project.optional-dependencies]\n")
+                for extra, extra_dependencies in extras.items():
+                    config.write(f"{extra} = {json.dumps(extra_dependencies)}\n")
         builder = Builder(project)
         artifact = builder.execute(builder.plan("wheel"), self.root / "wheels")
         return self.offer(

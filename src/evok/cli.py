@@ -303,12 +303,19 @@ def cmd_install(args: argparse.Namespace) -> int:
     import subprocess
     import zipfile
 
-    from evok.lockfile import locked_environment, plan_lock, plan_sync
+    from evok.lockfile import Lockfile, locked_environment, plan_lock, plan_sync
     from evok.resolver import ResolutionError
 
     try:
         update = (
-            plan_lock(args.path, index_url=args.index_url, groups=tuple(args.group))
+            plan_lock(
+                args.path,
+                index_url=args.index_url,
+                groups=tuple(args.group),
+                snapshot=Lockfile.from_json(args.locked_wheels.read_text())
+                if args.locked_wheels
+                else None,
+            )
             if args.command == "install"
             else None
         )
@@ -588,6 +595,11 @@ def main(argv: list[str] | None = None) -> int:
         "--index-url", default="https://pypi.org/simple/", help="JSON Simple API URL"
     )
     p_install.add_argument("--dry-run", action="store_true", help="Show selected wheels and hashes")
+    p_install.add_argument(
+        "--locked-wheels",
+        type=Path,
+        help="Resolve external dependencies from an existing lock's wheels",
+    )
     p_install.add_argument(
         "--group", action="append", default=[], help="Include a dependency group"
     )

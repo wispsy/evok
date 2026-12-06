@@ -54,7 +54,14 @@ class Lockfile:
                     },
                     "target": asdict(self.target) if portable else dict(self.target),
                     "index": self.index_url,
-                    "wheels": [asdict(wheel) for wheel in self.wheels],
+                    "wheels": [
+                        {
+                            key: value
+                            for key, value in asdict(wheel).items()
+                            if key != "direct" or value
+                        }
+                        for wheel in self.wheels
+                    ],
                     **(
                         {"editables": [asdict(editable) for editable in self.editables]}
                         if self.editables
@@ -107,14 +114,16 @@ class Lockfile:
         wheels = []
         distributions = set()
         for item in data["wheels"]:
-            if not isinstance(item, dict) or set(item) != {
-                "filename",
-                "url",
-                "sha256",
-                "metadata_sha256",
-            }:
+            fields = {"filename", "url", "sha256", "metadata_sha256"}
+            if not isinstance(item, dict):
+                raise TypeError("Invalid wheel record in Evok lockfile")
+            if version >= 3 and item.get("direct") is True:
+                fields.add("direct")
+            if set(item) != fields:
                 raise ValueError("Invalid wheel record in Evok lockfile")
-            if any(not isinstance(field, str) for field in item.values()):
+            if any(
+                not isinstance(value, str) for field, value in item.items() if field != "direct"
+            ):
                 raise ValueError("Wheel records must declare both SHA256 hashes")
             wheel = WheelFile(**item)
             filename = WheelName.parse(wheel.filename)
@@ -258,12 +267,18 @@ def plan_lock(
     index_url: str = "https://pypi.org/simple/",
     groups: tuple[str, ...] = (),
     target: ResolutionTarget | None = None,
+    snapshot: Lockfile | None = None,
 ) -> Lockfile:
     """Resolve once and record the exact installable artifacts without writing a file."""
     groups = normalize_groups(groups)
     context = TargetContext(target or ResolutionTarget.current())
     inputs = InstallInputs.load(project, groups, context)
-    plan = _resolve_install(inputs, index_url, context)
+    plan = _resolve_install(
+        inputs,
+        snapshot.index_url if snapshot else index_url,
+        context,
+        locked_wheels=snapshot.wheels if snapshot else None,
+    )
     return Lockfile(
         inputs.requirements,
         inputs.project.metadata.requires_python,

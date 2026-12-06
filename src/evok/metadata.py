@@ -43,6 +43,7 @@ class PackageMetadata:
     requires_dist: list[str] = field(default_factory=list)
     summary: str = ""
     raw_headers: dict[str, Any] = field(default_factory=dict)
+    provides_extra: list[str] = field(default_factory=list)
 
 
 def parse_metadata_bytes(content: bytes | str) -> PackageMetadata:
@@ -66,6 +67,7 @@ def parse_metadata_bytes(content: bytes | str) -> PackageMetadata:
         requires_dist=requires_dist,
         summary=summary,
         raw_headers=dict(msg.items()),
+        provides_extra=msg.get_all("Provides-Extra", []),
     )
 
 

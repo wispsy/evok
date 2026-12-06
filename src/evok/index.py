@@ -8,12 +8,19 @@ import re
 import zipfile
 from dataclasses import dataclass, replace
 from functools import cached_property
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import unquote, urljoin, urlsplit
 
 from evok.artifact_cache import ArtifactCache
-from evok.metadata import PyPISimpleClient, parse_metadata_bytes
+from evok.metadata import PyPISimpleClient, _validate_index_url, parse_metadata_bytes
 from evok.pep440 import BitPackedVersion
-from evok.resolver import Candidate, CandidateUnavailable, Requirement, canonical_name
+from evok.resolver import (
+    Candidate,
+    CandidateUnavailable,
+    MarkerCheck,
+    Requirement,
+    canonical_name,
+    split_marker,
+)
 from evok.targets import ResolutionTarget, TargetContext
 from evok.wheel_tags import WheelName
 
@@ -55,6 +62,7 @@ class WheelFile:
     url: str
     sha256: str
     metadata_sha256: str | None = None
+    direct: bool = False
 
     def download(self, client: PyPISimpleClient) -> bytes:
         content = ArtifactCache().fetch(
@@ -72,7 +80,7 @@ class WheelFile:
         return content
 
     def read_metadata(self, client: PyPISimpleClient) -> bytes:
-        if self.metadata_sha256 is None:
+        if self.direct or self.metadata_sha256 is None:
             return _wheel_metadata(self.download(client))
         url = urlsplit(self.url)
         metadata_url = url._replace(path=url.path + ".metadata").geturl()
@@ -86,10 +94,28 @@ class WheelCandidate(Candidate):
     wheel: WheelFile
     _client: PyPISimpleClient
     _context: TargetContext
+    raw_requirements: tuple[str, ...] = ()
+    use_archive: bool = False
+
+    def requirements_for(self, extras: frozenset[str], applies: MarkerCheck) -> list[Requirement]:
+        dependencies = []
+        contexts = ("", *sorted(extras))
+        try:
+            for declaration in self.raw_requirements:
+                _, marker = split_marker(declaration)
+                if marker is None or any(applies(marker, extra) for extra in contexts):
+                    dependencies.append(Requirement.parse(declaration))
+        except ValueError as error:
+            raise CandidateUnavailable(f"{self}: {error}") from error
+        return dependencies
 
     @cached_property
     def _resolved(self) -> WheelCandidate:
-        raw = self.wheel.read_metadata(self._client)
+        raw = (
+            _wheel_metadata(self.wheel.download(self._client))
+            if self.use_archive
+            else self.wheel.read_metadata(self._client)
+        )
         metadata = parse_metadata_bytes(raw)
         if (
             canonical_name(metadata.name) != self.name
@@ -98,18 +124,16 @@ class WheelCandidate(Candidate):
             raise ValueError(f"Wheel metadata identity differs from {self.wheel.filename}")
         if metadata.requires_python and not self._context.allows_python(metadata.requires_python):
             raise CandidateUnavailable(f"{self} requires Python {metadata.requires_python}")
-        dependencies = []
-        try:
-            for declared in metadata.requires_dist:
-                dependency = Requirement.for_current_environment(
-                    declared, applies=self._context.applies
-                )
-                if dependency is not None:
-                    dependencies.append(dependency)
-        except ValueError as error:
-            raise CandidateUnavailable(f"{self}: {error}") from error
         wheel = replace(self.wheel, metadata_sha256=hashlib.sha256(raw).hexdigest())
-        return replace(self, dependencies=dependencies, wheel=wheel)
+        candidate = replace(
+            self,
+            wheel=wheel,
+            provides_extras=frozenset(map(canonical_name, metadata.provides_extra)),
+            raw_requirements=tuple(metadata.requires_dist),
+        )
+        return replace(
+            candidate, dependencies=candidate.requirements_for(frozenset(), self._context.applies)
+        )
 
     def prepare(self) -> WheelCandidate:
         return self._resolved
@@ -119,18 +143,97 @@ class PyPIProvider:
     """Expose indexed compatible wheels to Evok's backtracking resolver."""
 
     def __init__(
-        self, index_url: str = "https://pypi.org/simple/", *, context: TargetContext | None = None
+        self,
+        index_url: str = "https://pypi.org/simple/",
+        *,
+        context: TargetContext | None = None,
+        locked_wheels: tuple[WheelFile, ...] | None = None,
     ) -> None:
         self.client = PyPISimpleClient(index_url)
         self.context = context or TargetContext(ResolutionTarget.current())
         self.host = self.context.target.tags
         self._packages: dict[str, list[Candidate]] = {}
+        self._direct: dict[tuple[str, str], Candidate] = {}
+
+        self._locked: dict[str, WheelFile] | None = None
+        if locked_wheels is not None:
+            self._locked = {}
+            for wheel in locked_wheels:
+                parsed = WheelName.parse(wheel.filename)
+                if parsed is None:
+                    raise ValueError(f"Invalid locked wheel filename: {wheel.filename}")
+                name = canonical_name(parsed.distribution)
+                if name in self._locked:
+                    raise ValueError(f"Duplicate locked wheels for {name}")
+                self._locked[name] = wheel
 
     def get_candidates(self, package_name: str) -> list[Candidate]:
         name = canonical_name(package_name)
         if name not in self._packages:
-            self._packages[name] = self._fetch_candidates(name)
+            if self._locked is None:
+                self._packages[name] = self._fetch_candidates(name)
+            else:
+                candidate = self._locked_candidate(name, self._locked.get(name))
+                self._packages[name] = [candidate] if candidate else []
         return self._packages[name]
+
+    def _locked_candidate(self, name: str, wheel: WheelFile | None) -> Candidate | None:
+        if wheel is None or wheel.direct:
+            return None
+        parsed = WheelName.parse(wheel.filename)
+        if parsed is None or self.host.preference(parsed.tags) is None:
+            return None
+        return WheelCandidate(
+            name,
+            BitPackedVersion(parsed.version),
+            wheel=wheel,
+            _client=self.client,
+            _context=self.context,
+            use_archive=True,
+        )
+
+    def get_direct_candidate(self, name: str, reference: str) -> Candidate:
+        key = (name, reference)
+        if key not in self._direct:
+            location = urlsplit(reference)
+            url = location._replace(fragment="").geturl()
+            digest = re.fullmatch(r"sha256=([0-9a-fA-F]{64})", location.fragment)
+            filename = unquote(location.path.rsplit("/", 1)[-1])
+            wheel_name = WheelName.parse(filename)
+            try:
+                _validate_index_url(url)
+            except ValueError as error:
+                raise CandidateUnavailable(
+                    f"Invalid direct wheel URL for {name}: {error}"
+                ) from error
+            if digest is None or wheel_name is None:
+                raise CandidateUnavailable(
+                    f"Direct reference for {name} requires a wheel URL and #sha256"
+                )
+            if (
+                canonical_name(wheel_name.distribution) != name
+                or self.host.preference(wheel_name.tags) is None
+            ):
+                raise CandidateUnavailable(
+                    f"Direct wheel is incompatible with the name or target for {name}"
+                )
+            wheel = WheelFile(filename, url, digest[1].lower(), direct=True)
+            if self._locked is not None:
+                locked = self._locked.get(name)
+                if locked is None or replace(locked, metadata_sha256=None) != wheel:
+                    raise CandidateUnavailable(
+                        f"Direct wheel for {name} is absent from the snapshot"
+                    )
+                wheel = locked
+            self._direct[key] = WheelCandidate(
+                name,
+                BitPackedVersion(wheel_name.version),
+                direct_url=reference,
+                wheel=wheel,
+                _client=self.client,
+                _context=self.context,
+            )
+        return self._direct[key]
 
     def _fetch_candidates(self, name: str) -> list[Candidate]:
         if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name):

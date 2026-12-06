@@ -70,7 +70,7 @@ def test_resolver_unsatisfiable() -> None:
         resolver.resolve(["pkg-a"])
 
 
-def test_index_resolver_backtracks_when_a_candidate_requires_an_extra(wheel_index):
+def test_index_resolver_backtracks_when_a_candidate_requires_a_missing_extra(wheel_index):
     from evok.index import PyPIProvider
 
     wheel_index.add("project", "1.0", ["leaf"])
@@ -80,7 +80,7 @@ def test_index_resolver_backtracks_when_a_candidate_requires_an_extra(wheel_inde
     graph = resolver.resolve(["project"])
     assert graph.get("project").version == "1.0"
     assert graph.get("leaf").version == "1.0"
-    with pytest.raises(ResolutionError, match="Extras and direct references are unsupported"):
+    with pytest.raises(ResolutionError, match="does not provide extra"):
         resolver.resolve(["project>=2"])
 
 
@@ -93,3 +93,49 @@ def test_conditional_requirements_use_marker_precedence():
     )
     with pytest.raises(ValueError, match="marker"):
         requirement("example; python_version >= '3.12' or unknown == 'x'")
+
+
+def test_index_resolver_propagates_extra_requests_through_selected_packages(wheel_index):
+    from evok.index import PyPIProvider
+
+    wheel_index.add(
+        "base", "1.0", extras={"a_tools": ["leaf"], "plugins": ["base[a-tools]", "plug"]}
+    )
+    wheel_index.add("helper", "1.0", ["base[plugins]"])
+    wheel_index.add("leaf", "1.0")
+    wheel_index.add("plug", "1.0")
+    graph = Resolver(PyPIProvider(wheel_index.url)).resolve(["base", "helper"])
+    assert set(graph.packages) == {"base", "helper", "leaf", "plug"}
+    assert any("leaf" in dep for dep in graph.to_lock_dict()["base"]["dependencies"])
+
+
+@pytest.mark.parametrize("on_index", [False, True])
+def test_transitive_direct_reference_selects_the_hashed_wheel(wheel_index, on_index):
+    from evok.index import PyPIProvider
+
+    url = wheel_index.add("leaf", "1.0")
+    if on_index:
+        wheel_index.add("leaf", "2.0")
+    else:
+        wheel_index.files.pop("leaf")
+    reference = f"leaf @ {url}#sha256={wheel_index.digest(wheel_index.responses[url])}"
+    wheel_index.add("parent", "1.0", [reference])
+    graph = Resolver(PyPIProvider(wheel_index.url)).resolve(["leaf", "parent"])
+    assert graph.get("leaf").wheel.direct
+    assert graph.get("leaf").version == "1.0"
+
+
+def test_conflict_reports_root_and_transitive_requirements():
+    provider = InMemoryProvider(
+        {
+            "leaf": {"1.0": [], "2.0": []},
+            "app": {"1.0": ["helper"]},
+            "helper": {"1.0": ["leaf>=2"]},
+        }
+    )
+    with pytest.raises(ResolutionError) as failure:
+        Resolver(provider).resolve(["leaf<2", "app"])
+    error = str(failure.value)
+    assert "selected leaf==1.0 conflicts" in error
+    assert "  - leaf<2" in error
+    assert "  - app==1.0 -> helper==1.0 -> leaf>=2" in error
