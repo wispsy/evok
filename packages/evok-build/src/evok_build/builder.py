@@ -354,7 +354,10 @@ class Builder:
                 if name != record:
                     write(name, content)
             record_writer.writerow((record, "", ""))
-            archive.writestr(record, records.getvalue().encode())
+            info = zipfile.ZipInfo(record)
+            info.create_system = 3
+            info.external_attr = 0o100644 << 16
+            archive.writestr(info, records.getvalue().encode())
 
     def _sdist(self, output, plan: BuildPlan) -> None:
         with (

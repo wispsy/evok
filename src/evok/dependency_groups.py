@@ -13,6 +13,10 @@ def normalize_groups(groups: tuple[str, ...]) -> tuple[str, ...]:
 def project_requirements(project: Project, groups: tuple[str, ...] = ()) -> tuple[str, ...]:
     if "project" not in project.config or "dependencies" in project.metadata.dynamic:
         raise ValueError("Installation requires a [project] table with static dependencies")
+    return project.metadata.dependencies + group_requirements(project, groups)
+
+
+def group_requirements(project: Project, groups: tuple[str, ...]) -> tuple[str, ...]:
     if not groups:
         return project.metadata.dependencies
 
@@ -52,6 +56,6 @@ def project_requirements(project: Project, groups: tuple[str, ...] = ()) -> tupl
                 raise ValueError(f"Invalid entry in dependency group {name!r}: {entry!r}")
         return tuple(requirements)
 
-    return project.metadata.dependencies + tuple(
+    return tuple(
         requirement for name in normalize_groups(groups) for requirement in expand(name, ())
     )

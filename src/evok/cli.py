@@ -71,6 +71,8 @@ def cmd_build(args: argparse.Namespace) -> int:
 
     project_dir = Path(args.path or ".").resolve()
     dist_dir = Path(args.dist or (project_dir / "dist")).resolve()
+    if args.workspace or args.package:
+        return cmd_build_workspace(args, project_dir)
     if args.target == "macos-app":
         import subprocess
 
@@ -112,6 +114,31 @@ def cmd_build(args: argparse.Namespace) -> int:
             build_zipapp(src_dir, zipapp_path)
             print(f"Built standalone zipapp: {zipapp_path.name} -> {zipapp_path}")
 
+    return 0
+
+
+def cmd_build_workspace(args: argparse.Namespace, directory: Path) -> int:
+    from evok.builder import execute_workspace_build, plan_workspace_build
+    from evok.workspace import Workspace
+
+    try:
+        if args.target or args.zipapp:
+            raise ValueError("Workspace builds produce wheels and source distributions")
+        workspace = Workspace.discover(directory)
+        if workspace is None:
+            raise ValueError(f"No Evok workspace found at {directory}")
+        dist = Path(args.dist or (workspace.root / "dist")).resolve()
+        plans = plan_workspace_build(workspace, tuple(args.package))
+        if args.dry_run:
+            for _, plan in plans:
+                root = plan.project_root.relative_to(workspace.root)
+                print(f"Would build {plan.target}: {dist / plan.filename} from {root}")
+        else:
+            for artifact in execute_workspace_build(plans, dist):
+                print(f"Built {artifact.target}: {artifact.path}")
+    except (OSError, TypeError, ValueError) as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return 1
     return 0
 
 
@@ -225,6 +252,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     from evok.lockfile import locked_environment
     from evok.project import find_project
     from evok.resolver import ResolutionError
+    from evok.workspace import Workspace
 
     script_path = Path(args.script).resolve()
     if not script_path.is_file():
@@ -232,7 +260,10 @@ def cmd_run(args: argparse.Namespace) -> int:
         return 1
 
     try:
-        project = find_project(script_path.parent)
+        workspace = Workspace.discover(script_path.parent)
+        project = (
+            workspace.root_project if workspace is not None else find_project(script_path.parent)
+        )
         if project is not None:
             with locked_environment(project.root) as (_, environment):
                 scripts = environment / "bin"
@@ -273,24 +304,29 @@ def cmd_install(args: argparse.Namespace) -> int:
     import zipfile
 
     from evok.lockfile import locked_environment, plan_lock, plan_sync
-    from evok.project import Project
     from evok.resolver import ResolutionError
 
     try:
-        project = Project.load(args.path)
         update = (
-            plan_lock(project, index_url=args.index_url, groups=tuple(args.group))
+            plan_lock(args.path, index_url=args.index_url, groups=tuple(args.group))
             if args.command == "install"
             else None
         )
         if args.dry_run:
-            plan = plan_sync(project) if update is None else update.install_plan(project)
+            plan = plan_sync(args.path) if update is None else update.install_plan(args.path)
             print(f"Would install {len(plan.wheels)} wheel(s) into {plan.environment}")
             for wheel in plan.wheels:
                 print(f"  {wheel.filename} sha256:{wheel.sha256}")
+            for editable in plan.editables:
+                print(f"  {editable.name} (editable from {editable.path})")
         else:
-            with locked_environment(project.root, update=update) as (plan, _):
-                print(f"Environment ready at {plan.environment} with {len(plan.wheels)} wheel(s)")
+            with locked_environment(args.path, update=update) as (plan, _):
+                message = (
+                    f"Environment ready at {plan.environment} with {len(plan.wheels)} wheel(s)"
+                )
+                if plan.editables:
+                    message += f" and {len(plan.editables)} editable project(s)"
+                print(message)
     except (
         OSError,
         ResolutionError,
@@ -325,11 +361,12 @@ def cmd_lock(args: argparse.Namespace) -> int:
 def cmd_environment(args: argparse.Namespace) -> int:
     import json
 
+    from evok.lockfile import environment_root
     from evok.project_env import ProjectEnvironments
     from evok.project_files import project_mutex
 
     try:
-        store = ProjectEnvironments(args.project)
+        store = ProjectEnvironments(environment_root(args.project))
         if args.action == "gc":
             paths = store.collect(older_than_days=args.older_than_days, apply=args.apply)
             message = "Removed" if args.apply else "Would remove"
@@ -465,6 +502,13 @@ def main(argv: list[str] | None = None) -> int:
     p_build.add_argument("--dist", help="Output directory")
     p_build.add_argument("--target", choices=("macos-app",), help="Build an application target")
     p_build.add_argument("--dry-run", action="store_true", help="Show the planned build files")
+    p_build.add_argument("--workspace", action="store_true", help="Build all workspace projects")
+    p_build.add_argument(
+        "--package",
+        action="append",
+        default=[],
+        help="Build a workspace project and its dependencies",
+    )
     p_build.add_argument(
         "--zipapp", action="store_true", help="Also generate executable .pyz zipapp"
     )
@@ -511,7 +555,9 @@ def main(argv: list[str] | None = None) -> int:
         "--index-url", default="https://pypi.org/simple/", help="JSON Simple API URL"
     )
     p_install.add_argument("--dry-run", action="store_true", help="Show selected wheels and hashes")
-    p_install.add_argument("--group", action="append", default=[], help="Include a dependency group")
+    p_install.add_argument(
+        "--group", action="append", default=[], help="Include a dependency group"
+    )
 
     p_lock = subparsers.add_parser("lock", help="Resolve and record an exact dependency selection")
     p_lock.add_argument("path", nargs="?", default=".", help="Project directory")

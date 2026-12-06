@@ -1,18 +1,19 @@
 # Releasing Evok
 
-Evok 0.4.0 ships a native wheel installer, a shared SHA256 artifact cache, and
-compatible CPython platform wheel selection. Evok’s wheel, source distribution,
-and editable installation use the published `evok-build==0.1.0` backend.
+Evok 0.5.0 adds workspace graphs, editable local projects, dependency groups,
+and coordinated builds. Evok and Evok Build use the in-tree Evok Build backend
+through PEP 517's `backend-path`. Their source distributions carry the backend
+code needed to build a wheel offline.
 
 ```sh
-uv build --no-sources --package evok --out-dir dist
-uv run --no-project python scripts/check_release.py dist --tag v0.4.0
+uv build --offline --no-sources . --out-dir dist
+uv run --no-project python scripts/check_release.py dist --tag v0.5.0
 uv run --no-project python scripts/qualify.py dist
 uv run --no-project python scripts/qualify_native.py dist
 ```
 
-`--no-sources` selects published build requirements instead of workspace
-overrides. Qualification installs each artifact outside the checkout, runs
+The offline build checks that the frontend can use the self-contained sdist.
+Qualification installs each artifact outside the checkout, runs
 the behavioral suite and both installed CLI entry points, and checks
 dependency consistency. Platform and interpreter CI must pass before merging
 the release preparation. The native qualification also installs a pinned
@@ -30,15 +31,15 @@ direct push path against protected main.
 
 ## Evok Build
 
-Evok Build releases use tags such as `evok-build-v0.1.0` and the GitHub
+Evok Build releases use tags such as `evok-build-v0.1.1` and the GitHub
 Actions environment `pypi-build`. The same release workflow selects the
 distribution from the tag, checks the exact artifact pair, and qualifies
 both installed builds against a separate fixture before handing the files
 to Trusted Publishing.
 
 ```sh
-uv build --package evok-build --out-dir dist-backend
-python scripts/check_release.py dist-backend --distribution evok-build --tag evok-build-v0.1.0
+uv build --offline --no-sources packages/evok-build --out-dir dist-backend
+python scripts/check_release.py dist-backend --distribution evok-build --tag evok-build-v0.1.1
 python scripts/qualify_build.py dist-backend
 ```
 
