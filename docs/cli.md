@@ -188,6 +188,8 @@ compatible wheel over HTTPS (or loopback HTTP) with a `#sha256=` fragment.
 The lock records the wheel's URL and digests, and installation records its
 origin in `direct_url.json`. Requirements that need source builds, local paths,
 or VCS checkouts are outside this release's resolution scope.
+When constraints conflict, Evok reports the root requirements and dependency
+chains that introduced them.
 
 ### `ev install [directory]`
 

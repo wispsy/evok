@@ -123,3 +123,19 @@ def test_transitive_direct_reference_selects_the_hashed_wheel(wheel_index, on_in
     graph = Resolver(PyPIProvider(wheel_index.url)).resolve(["leaf", "parent"])
     assert graph.get("leaf").wheel.direct
     assert graph.get("leaf").version == "1.0"
+
+
+def test_conflict_reports_root_and_transitive_requirements():
+    provider = InMemoryProvider(
+        {
+            "leaf": {"1.0": [], "2.0": []},
+            "app": {"1.0": ["helper"]},
+            "helper": {"1.0": ["leaf>=2"]},
+        }
+    )
+    with pytest.raises(ResolutionError) as failure:
+        Resolver(provider).resolve(["leaf<2", "app"])
+    error = str(failure.value)
+    assert "selected leaf==1.0 conflicts" in error
+    assert "  - leaf<2" in error
+    assert "  - app==1.0 -> helper==1.0 -> leaf>=2" in error
