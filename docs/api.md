@@ -136,3 +136,10 @@ print(execute_install(plan))
 The plan specifies the wheels chosen for the current interpreter.
 `execute_install()` verifies the artifact bytes and switches `.evok/venv` to
 the completed environment once installation succeeds.
+
+`evok.lockfile.plan_lock()` resolves an immutable `Lockfile`.
+`write_lock()` persists it after checking the current project declarations.
+`plan_sync()` loads a fresh lock into an `InstallPlan` without index queries.
+`locked_environment()` provisions and holds the selected environment for the
+duration of a context manager. `ProjectEnvironments` provides environment
+inspection, activation, rollback and cleanup.

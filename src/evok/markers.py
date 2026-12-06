@@ -24,9 +24,9 @@ _COMPARISONS = {
 _VERSION_FIELDS = {"implementation_version", "python_version", "python_full_version"}
 
 
-def marker_applies(marker: str) -> bool:
-    """Check a dependency marker with no extras selected."""
-    environment = {
+def marker_environment() -> dict[str, str]:
+    """Capture the current interpreter's base dependency marker values."""
+    return {
         "implementation_name": sys.implementation.name,
         "implementation_version": platform.python_version(),
         "os_name": os.name,
@@ -40,6 +40,11 @@ def marker_applies(marker: str) -> bool:
         "sys_platform": sys.platform,
         "extra": "",
     }
+
+
+def marker_applies(marker: str) -> bool:
+    """Check a dependency marker with no extras selected."""
+    environment = marker_environment()
     tokens = []
     marker = marker.strip()
     position = 0

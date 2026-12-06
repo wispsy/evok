@@ -5,7 +5,7 @@ import evok
 from evok.cli import main
 
 
-def test_cli_init_and_scan(tmp_path: Path) -> None:
+def test_cli_init_and_scan(tmp_path: Path, capsys) -> None:
     proj_dir = tmp_path / "cli_proj"
 
     # Test ev init
@@ -34,8 +34,8 @@ def test_cli_init_and_scan(tmp_path: Path) -> None:
     # Test ev prune
     rc_prune = main(["prune", str(proj_dir)])
     assert rc_prune == 0
-    updated_toml = pyproject.read_text(encoding="utf-8")
-    assert "unused-lib" not in updated_toml
+    assert "unused-lib" in capsys.readouterr().out
+    assert pyproject.read_text(encoding="utf-8") == content
 
 
 def test_cli_info(capsys, tmp_path, monkeypatch) -> None:

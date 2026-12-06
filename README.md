@@ -69,17 +69,18 @@ ev init my-app
 # Resolve packages or install dependencies declared by a project
 ev resolve 'rich>=13'
 ev install my-app
+ev sync my-app
 
 # Inspect AST imports and compare with pyproject.toml
 ev scan
 
-# Automatically prune unused dependencies
+# Review declarations without observed static imports
 ev prune
 
 # Build standard wheel, sdist, and standalone zipapp
 ev build --zipapp
 
-# Run a script with in-process zero-venv dependency virtualization
+# Run a script with its project's locked dependencies
 ev run script.py
 
 # Check platform reflink support and runtime info

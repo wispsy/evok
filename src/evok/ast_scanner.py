@@ -1,4 +1,4 @@
-"""AST-driven dependency inference and dead-dependency pruning.
+"""AST-driven dependency inference.
 
 Inspects Python AST to discover third-party imports, maps module names to PyPI distributions,
 and compares against pyproject.toml to flag missing or unused dependencies.
@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from evok.project import Project
+from evok.resolver import canonical_name, dependency_name
 
 # Known mapping of top-level import name to canonical PyPI package name
 KNOWN_IMPORT_MAP: dict[str, str] = {
@@ -94,7 +95,7 @@ def get_stdlib_modules() -> set[str]:
 
 def normalize_package_name(name: str) -> str:
     """Normalize package name according to PEP 503."""
-    return name.lower().replace("_", "-").replace(".", "-")
+    return canonical_name(name)
 
 
 class ImportVisitor(ast.NodeVisitor):
@@ -184,7 +185,9 @@ def scan_project(root_dir: Path | str) -> ScanResult:
 
     # Filter out stdlib and local modules
     third_party_modules = {
-        m for m in all_imports if m not in stdlib and m not in local_modules and not m.startswith("_")
+        m
+        for m in all_imports
+        if m not in stdlib and m not in local_modules and not m.startswith("_")
     }
 
     inferred_packages = {map_module_to_package(m) for m in third_party_modules}
@@ -194,12 +197,11 @@ def scan_project(root_dir: Path | str) -> ScanResult:
     pyproject_file = root / "pyproject.toml"
     if pyproject_file.exists():
         try:
-            for dep in Project.load(root).metadata.dependencies:
-                # Strip version specifiers like '>=1.0.0', '==2.0'
-                name = dep.split(";")[0].split(">")[0].split("<")[0].split("=")[0].split("~")[0]
-                name = name.strip()
-                if name:
-                    declared.add(normalize_package_name(name))
+            declared.update(
+                name
+                for dep in Project.load(root).metadata.dependencies
+                if (name := dependency_name(dep))
+            )
         except (OSError, TypeError, ValueError):
             pass
 

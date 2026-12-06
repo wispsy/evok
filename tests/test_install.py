@@ -4,7 +4,7 @@ from evok.cli import main
 
 
 def test_install_project_and_keep_live_environment_on_failure(wheel_index, tmp_path, capsys):
-    url = wheel_index.add("example-pkg", "1.0", ["leaf==1"], sidecar=True)
+    wheel_index.add("example-pkg", "1.0", ["leaf==1"], sidecar=True)
     wheel_index.add("leaf", "1.0", sidecar=False)
     config = tmp_path / "pyproject.toml"
     content = '[project]\nname = "consumer"\nversion = "1.0"\ndependencies = ["example-pkg"]\n'
@@ -27,6 +27,14 @@ def test_install_project_and_keep_live_environment_on_failure(wheel_index, tmp_p
     )
     assert config.read_text() == content
 
+    wheel_index.requests.clear()
+    assert main(args) == 0
+    assert all(
+        request.endswith(("/", ".metadata")) or "leaf-" in request
+        for request in wheel_index.requests
+    )
+    assert environment.resolve(strict=True) == active
+    url = wheel_index.add("example-pkg", "2.0", ["leaf==1"], sidecar=True)
     wheel_index.responses[url] += b"changed"
     assert main(args) == 1
     assert "SHA256 mismatch" in capsys.readouterr().err
@@ -44,6 +52,11 @@ def test_install_removes_an_environment_when_installation_fails(wheel_index, tmp
     (tmp_path / "pyproject.toml").write_text('[project]\nname = "consumer"\nversion = "1"\n')
     plan = plan_install(tmp_path, index_url=wheel_index.url)
     active = execute_install(plan).resolve(strict=True)
+    wheel_index.add("example-pkg", "1.0")
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname="consumer"\ndependencies=["example-pkg"]\n'
+    )
+    plan = plan_install(tmp_path, index_url=wheel_index.url)
 
     def fail(_builder, _directory):
         raise OSError("environment setup failed")

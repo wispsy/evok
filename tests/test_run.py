@@ -1,0 +1,69 @@
+import sys
+
+from evok.cli import main
+
+
+def test_project_run_uses_installed_environment_and_propagates_exit(wheel_index, tmp_path, capfd):
+    wheel_index.add("example-pkg", "1.0")
+    config = tmp_path / "pyproject.toml"
+    text = '[project]\nname="consumer"\ndependencies=["example-pkg"]\n'
+    config.write_text(text)
+    folder = tmp_path / "examples"
+    folder.mkdir()
+    # A tool-only pyproject does not shadow the parent project.
+    (folder / "pyproject.toml").write_text("[tool.example]\n")
+    script = folder / "main.py"
+    script.write_text(
+        "import example_pkg, os, sys\n"
+        "from pathlib import Path\n"
+        "assert Path(sys.prefix) == Path(os.environ['VIRTUAL_ENV'])\n"
+        "example_pkg.main()\n"
+        "print(sys.argv[1:])\n"
+        "raise SystemExit(7)\n"
+    )
+    assert main(["run", str(script)]) == 1
+    assert "evok.lock is missing" in capfd.readouterr().err
+    assert main(["install", str(tmp_path), "--index-url", wheel_index.url]) == 0
+    assert (tmp_path / "evok.lock").is_file()
+    active = (tmp_path / ".evok" / "venv").resolve()
+    capfd.readouterr()
+
+    wheel_index.requests.clear()
+    wheel_index.responses.clear()
+    wheel_index.files.clear()
+    assert main(["run", str(script), "--", "--flag", "value"]) == 7
+    captured = capfd.readouterr()
+    assert captured.out.splitlines() == ["installed from a wheel", "['--flag', 'value']"]
+    assert not wheel_index.requests
+    assert (tmp_path / ".evok" / "venv").resolve() == active
+
+    config.write_text(text.replace('["example-pkg"]', "[]"))
+    assert main(["run", str(script)]) == 1
+    assert "stale" in capfd.readouterr().err
+
+
+def test_project_run_provisions_from_lock_if_environment_is_missing(wheel_index, tmp_path, capfd):
+    wheel = wheel_index.add("example-pkg", "1.0")
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname="consumer"\ndependencies=["example-pkg"]\n'
+    )
+    script = tmp_path / "main.py"
+    script.write_text("from example_pkg import main\nmain()\n")
+    assert main(["lock", str(tmp_path), "--index-url", wheel_index.url]) == 0
+    capfd.readouterr()
+    assert not (tmp_path / ".evok").exists()
+
+    wheel_index.requests.clear()
+    assert main(["run", str(script)]) == 0
+    assert capfd.readouterr().out == "installed from a wheel\n"
+    assert wheel_index.requests == [wheel]
+
+
+def test_standalone_script_keeps_in_process_arguments(tmp_path, capsys, monkeypatch):
+    monkeypatch.setenv("EVOK_CACHE_DIR", str(tmp_path / "cache"))
+    script = tmp_path / "main.py"
+    script.write_text("import sys\nprint(sys.argv[1:])\n")
+    original = sys.argv
+    assert main(["run", str(script), "--flag"]) == 0
+    assert capsys.readouterr().out == "['--flag']\n"
+    assert sys.argv is original

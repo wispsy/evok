@@ -133,7 +133,7 @@ def cmd_scan(args: argparse.Namespace) -> int:
             print(f"      + {pkg}")
 
     if res.unused_dependencies:
-        print("\n  [-] Unused / Dead Dependencies (declared but not imported):")
+        print("\n  [-] Declared dependencies with no observed static import:")
         for pkg in sorted(res.unused_dependencies):
             print(f"      - {pkg}")
 
@@ -144,31 +144,36 @@ def cmd_scan(args: argparse.Namespace) -> int:
 
 
 def cmd_prune(args: argparse.Namespace) -> int:
-    """Prune dead/unused dependencies from pyproject.toml."""
+    """Report declarations with no observed static import."""
     from evok.ast_scanner import scan_project
 
     project_dir = Path(args.path or ".").resolve()
     res = scan_project(project_dir)
 
     if not res.unused_dependencies:
-        print("No dead dependencies found.")
+        print("Every declared dependency has an observed static import.")
         return 0
 
-    pyproject_file = project_dir / "pyproject.toml"
-    lines = pyproject_file.read_text(encoding="utf-8").splitlines()
-    new_lines: list[str] = []
+    print("Declared dependencies with no observed static import:")
+    for dependency in sorted(res.unused_dependencies):
+        print(f"  {dependency}")
+    print("Review runtime uses and use ev remove --dry-run to preview a specific removal.")
+    return 0
 
-    for line in lines:
-        is_unused = False
-        for unused in res.unused_dependencies:
-            if f'"{unused}' in line or f"'{unused}" in line:
-                is_unused = True
-                break
-        if not is_unused:
-            new_lines.append(line)
 
-    pyproject_file.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
-    print(f"Pruned dead dependencies: {sorted(res.unused_dependencies)}")
+def cmd_edit_dependencies(args: argparse.Namespace) -> int:
+    from evok.project_edit import plan_dependency_edit
+
+    try:
+        edit = plan_dependency_edit(args.project, **{args.command: tuple(args.dependencies)})
+        if args.dry_run:
+            preview = edit.preview()
+            print(preview.rstrip("\n") if preview else "No dependency changes.")
+        else:
+            print("Updated project dependencies." if edit.execute() else "No dependency changes.")
+    except (OSError, TypeError, ValueError) as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return 1
     return 0
 
 
@@ -192,39 +197,37 @@ def cmd_resolve(args: argparse.Namespace) -> int:
 
 
 def cmd_run(args: argparse.Namespace) -> int:
-    """Execute a script with zero-venv in-process virtualization."""
+    """Execute a project script with its locked environment."""
+    import os
     import runpy
+    import subprocess
+    import zipfile
 
     from evok.environment import Environment
+    from evok.lockfile import locked_environment
+    from evok.project import find_project
+    from evok.resolver import ResolutionError
 
     script_path = Path(args.script).resolve()
     if not script_path.is_file():
         print(f"Error: Script not found: {script_path}", file=sys.stderr)
         return 1
 
-    with Environment.ephemeral():
-        sys.argv = [str(script_path), *args.args]
-        runpy.run_path(str(script_path), run_name="__main__")
-    return 0
-
-
-def cmd_install(args: argparse.Namespace) -> int:
-    """Install the current project's declared dependencies into an Evok environment."""
-    import subprocess
-    import zipfile
-
-    from evok.install import execute_install, plan_install
-    from evok.resolver import ResolutionError
-
     try:
-        plan = plan_install(args.path, index_url=args.index_url)
-        if args.dry_run:
-            print(f"Would install {len(plan.wheels)} wheel(s) into {plan.environment}")
-            for wheel in plan.wheels:
-                print(f"  {wheel.filename} sha256:{wheel.sha256}")
-        else:
-            environment = execute_install(plan)
-            print(f"Installed {len(plan.wheels)} wheel(s) into {environment}")
+        project = find_project(script_path.parent)
+        if project is not None:
+            with locked_environment(project.root) as (_, environment):
+                scripts = environment / "bin"
+                variables = os.environ | {
+                    "VIRTUAL_ENV": str(environment),
+                    "PATH": str(scripts) + os.pathsep + os.environ.get("PATH", os.defpath),
+                }
+                completed = subprocess.run(
+                    [str(scripts / "python"), "-E", str(script_path), *args.args],
+                    env=variables,
+                    check=False,
+                )
+            return completed.returncode if completed.returncode >= 0 else 128 - completed.returncode
     except (
         OSError,
         ResolutionError,
@@ -233,6 +236,117 @@ def cmd_install(args: argparse.Namespace) -> int:
         subprocess.SubprocessError,
         zipfile.BadZipFile,
     ) as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return 1
+
+    original_argv = sys.argv
+    try:
+        with Environment.ephemeral():
+            sys.argv = [str(script_path), *args.args]
+            runpy.run_path(str(script_path), run_name="__main__")
+    finally:
+        sys.argv = original_argv
+    return 0
+
+
+def cmd_install(args: argparse.Namespace) -> int:
+    """Install the current project's declared dependencies into an Evok environment."""
+    import subprocess
+    import zipfile
+
+    from evok.lockfile import locked_environment, plan_lock, plan_sync
+    from evok.project import Project
+    from evok.resolver import ResolutionError
+
+    try:
+        project = Project.load(args.path)
+        update = plan_lock(project, index_url=args.index_url) if args.command == "install" else None
+        if args.dry_run:
+            plan = plan_sync(project) if update is None else update.install_plan(project)
+            print(f"Would install {len(plan.wheels)} wheel(s) into {plan.environment}")
+            for wheel in plan.wheels:
+                print(f"  {wheel.filename} sha256:{wheel.sha256}")
+        else:
+            with locked_environment(project.root, update=update) as (plan, _):
+                print(f"Environment ready at {plan.environment} with {len(plan.wheels)} wheel(s)")
+    except (
+        OSError,
+        ResolutionError,
+        TypeError,
+        ValueError,
+        subprocess.SubprocessError,
+        zipfile.BadZipFile,
+    ) as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def cmd_lock(args: argparse.Namespace) -> int:
+    import zipfile
+
+    from evok.lockfile import plan_lock, write_lock
+    from evok.resolver import ResolutionError
+
+    try:
+        lock = plan_lock(args.path, index_url=args.index_url)
+        if args.dry_run:
+            print(lock.to_json(), end="")
+        else:
+            print(f"Wrote {write_lock(args.path, lock)}")
+    except (OSError, ResolutionError, TypeError, ValueError, zipfile.BadZipFile) as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def cmd_environment(args: argparse.Namespace) -> int:
+    import json
+
+    from evok.project_env import ProjectEnvironments
+    from evok.project_files import project_mutex
+
+    try:
+        store = ProjectEnvironments(args.project)
+        if args.action == "gc":
+            paths = store.collect(older_than_days=args.older_than_days, apply=args.apply)
+            message = "Removed" if args.apply else "Would remove"
+            print(
+                "\n".join(f"{message} {path}" for path in paths)
+                or "No environments eligible for removal."
+            )
+        elif args.action == "activate":
+            print(f"Activated {store.activate(args.name)}")
+        elif args.action == "rollback":
+            print(f"Activated {store.rollback()}")
+        else:
+            with project_mutex(store.root):
+                active = store.active()
+                rows = [
+                    {
+                        "name": env.name,
+                        "path": str(env.path),
+                        "identity": env.identity,
+                        "created_at": env.created_at,
+                        "active": env.path == active,
+                    }
+                    for env in store.installed()
+                ]
+            if args.action == "list":
+                for row in rows:
+                    print(
+                        f"{'*' if row['active'] else ' '} {row['name']}  {row['identity'] or 'legacy'}"
+                    )
+                if not rows:
+                    print("No completed environments.")
+            else:
+                for row in rows:
+                    if row["name"] == args.name or (args.name is None and row["active"]):
+                        print(json.dumps(row, indent=2))
+                        break
+                else:
+                    raise ValueError("No matching completed environment")
+    except (OSError, ValueError) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1
     return 0
@@ -314,8 +428,21 @@ def main(argv: list[str] | None = None) -> int:
     p_scan.add_argument("path", nargs="?", default=".", help="Project directory")
 
     # prune
-    p_prune = subparsers.add_parser("prune", help="Prune unused dependencies from pyproject.toml")
+    p_prune = subparsers.add_parser(
+        "prune", help="Report declarations without observed static imports"
+    )
     p_prune.add_argument("path", nargs="?", default=".", help="Project directory")
+
+    for name, help_text, metavar in (
+        ("add", "Add declared project requirements", "requirement"),
+        ("remove", "Remove declared project requirements by package name", "package"),
+    ):
+        edit_parser = subparsers.add_parser(name, help=help_text)
+        edit_parser.add_argument("dependencies", nargs="+", metavar=metavar)
+        edit_parser.add_argument("--project", default=".", help="Project directory")
+        edit_parser.add_argument(
+            "--dry-run", action="store_true", help="Show the proposed TOML edit"
+        )
 
     # resolve
     p_resolve = subparsers.add_parser("resolve", help="Resolve dependencies from a package index")
@@ -333,10 +460,46 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_install.add_argument("--dry-run", action="store_true", help="Show selected wheels and hashes")
 
+    p_lock = subparsers.add_parser("lock", help="Resolve and record an exact dependency selection")
+    p_lock.add_argument("path", nargs="?", default=".", help="Project directory")
+    p_lock.add_argument(
+        "--index-url", default="https://pypi.org/simple/", help="JSON Simple API URL"
+    )
+    p_lock.add_argument("--dry-run", action="store_true", help="Print the proposed lockfile")
+
+    p_sync = subparsers.add_parser("sync", help="Install exact wheels from evok.lock")
+    p_sync.add_argument("path", nargs="?", default=".", help="Project directory")
+    p_sync.add_argument("--dry-run", action="store_true", help="Show locked wheels and hashes")
+
+    p_env = subparsers.add_parser("env", help="Inspect and manage project environments")
+    env_actions = p_env.add_subparsers(dest="action", required=True)
+    for name, help_text in (
+        ("list", "List completed environments"),
+        ("inspect", "Show one completed environment"),
+        ("activate", "Switch the active environment"),
+        ("rollback", "Switch to the previously active environment"),
+        ("gc", "Preview or remove old inactive environments"),
+    ):
+        action = env_actions.add_parser(name, help=help_text)
+        action.add_argument("--project", default=".", help="Project directory")
+        if name == "inspect":
+            action.add_argument("name", nargs="?", help="Environment name (default is active)")
+        if name == "activate":
+            action.add_argument("name", help="Environment name")
+        if name == "gc":
+            mode = action.add_mutually_exclusive_group()
+            mode.add_argument("--dry-run", action="store_true", help="Preview removal (default)")
+            mode.add_argument(
+                "--apply", action="store_true", help="Remove the eligible environments"
+            )
+            action.add_argument(
+                "--older-than-days", type=int, default=7, help="Minimum age in days"
+            )
+
     # run
-    p_run = subparsers.add_parser("run", help="Run a script with zero-venv virtualization")
+    p_run = subparsers.add_parser("run", help="Run a script in its project's locked environment")
     p_run.add_argument("script", help="Python script to run")
-    p_run.add_argument("args", nargs="*", help="Arguments passed to script")
+    p_run.add_argument("args", nargs=argparse.REMAINDER, help="Arguments passed to script")
 
     # info
     subparsers.add_parser("info", help="Display runtime environment and filesystem capabilities")
@@ -351,8 +514,13 @@ def main(argv: list[str] | None = None) -> int:
         "build": cmd_build,
         "scan": cmd_scan,
         "prune": cmd_prune,
+        "add": cmd_edit_dependencies,
+        "remove": cmd_edit_dependencies,
         "resolve": cmd_resolve,
         "install": cmd_install,
+        "lock": cmd_lock,
+        "sync": cmd_install,
+        "env": cmd_environment,
         "run": cmd_run,
         "info": cmd_info,
     }
