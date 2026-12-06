@@ -1,6 +1,7 @@
 import pytest
 
 from evok.cli import main
+from evok.lockfile import Lockfile, plan_sync
 from evok.workspace import Workspace
 
 
@@ -56,3 +57,50 @@ def test_workspace_requires_members_to_stay_under_root(tmp_path):
     config.write_text('[tool.evok.workspace]\nmembers = ["../outside"]\n')
     with pytest.raises(ValueError, match="Invalid workspace member path"):
         Workspace.discover(tmp_path)
+
+
+def test_workspace_lock_sync_and_live_edits_from_member(wheel_index, tmp_path, capfd):
+    member = tmp_path / "packages" / "library"
+    manifest = write_project(member, "local-lib")
+    root = tmp_path / "pyproject.toml"
+    root.write_text(
+        '[tool.evok.workspace]\nmembers = ["packages/*"]\n'
+        '[dependency-groups]\ndev = ["external-pkg"]\n'
+    )
+    wheel_index.add("local-lib", "9.0")
+    wheel = wheel_index.add("external-pkg", "1.0", ["local-lib<2"])
+
+    assert main(["lock", str(member), "--index-url", wheel_index.url, "--group", "dev"]) == 0
+    lock = tmp_path / "evok.lock"
+    assert not (member / "evok.lock").exists()
+    receipt = lock.read_text()
+    assert Lockfile.from_json(receipt).to_json() == receipt
+    plan = plan_sync(member)
+    assert [entry.url for entry in plan.wheels] == [wheel]
+    assert [(item.name, item.path) for item in plan.editables] == [
+        ("local-lib", "packages/library")
+    ]
+    assert all("/simple/local-lib/" not in request for request in wheel_index.requests)
+
+    wheel_index.requests.clear()
+    assert main(["sync", str(member), "--dry-run"]) == 0
+    assert not (tmp_path / ".evok").exists()
+    assert not wheel_index.requests
+    assert main(["sync", str(member)]) == 0
+    environment = (tmp_path / ".evok" / "venv").resolve()
+    assert wheel_index.requests == [wheel]
+
+    source = member / "src/local_lib/__init__.py"
+    script = member / "use.py"
+    script.write_text("from local_lib import greeting\nprint(greeting)\n")
+    source.write_text('greeting = "live edit"\n')
+    assert main(["run", str(script)]) == 0
+    assert capfd.readouterr().out.splitlines()[-1] == "live edit"
+    assert lock.read_text() == receipt
+    assert (tmp_path / ".evok" / "venv").resolve() == environment
+    assert not (member / ".evok").exists()
+
+    manifest.write_text(manifest.read_text().replace('"1.0"', '"1.1"'))
+    assert main(["sync", str(member)]) == 1
+    assert "stale" in capfd.readouterr().err
+    assert (tmp_path / ".evok" / "venv").resolve() == environment

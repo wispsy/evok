@@ -30,6 +30,26 @@ Members need distinct distribution names, static versions, and their own
 dependencies before their dependents. Use `--build` to include local build
 requirements.
 
+### Install and run within a workspace
+
+`ev lock`, `ev install`, `ev sync`, and `ev env` share the workspace root's
+`evok.lock` and `.evok/venv`. All members and the root project are installed
+editably. Same-name requirements use the local version, which must satisfy
+every active constraint. Other wheels come from the configured package index.
+Selected dependency groups come from the workspace root, including when run
+from a member.
+
+```sh
+ev lock --group dev
+ev sync packages/my-library
+ev run packages/my-library/example.py
+```
+
+Evok uses its built-in backend for static pure-Python editable projects and
+supports compatible uv_build layouts. Python source edits take effect in the
+existing environment. After changing project metadata or packaged wheel data,
+refresh the lock and sync.
+
 ### `ev init [directory]`
 Initialize a clean Python project scaffold with `pyproject.toml`, `README.md`, `src/`, and `tests/`.
 
