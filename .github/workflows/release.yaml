@@ -36,6 +36,7 @@ jobs:
         with:
           version: '0.13.9'
           python-version: '3.12'
+      - run: uv python install 3.12
       - run: |
           case "$DISTRIBUTION" in
             evok-build) source=packages/evok-build ;;

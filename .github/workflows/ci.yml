@@ -54,6 +54,7 @@ jobs:
         with:
           version: '0.13.9'
           python-version: ${{ matrix.python }}
+      - run: uv python install ${{ matrix.python }}
       - run: uv build --offline --no-sources packages/evok-build --out-dir dist-backend
       - run: uv build --offline --no-sources . --out-dir dist
       - run: uv run --no-project python scripts/check_release.py dist --tag v0.5.0
