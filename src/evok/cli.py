@@ -143,6 +143,24 @@ def cmd_scan(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_workspace_graph(args: argparse.Namespace) -> int:
+    from evok.workspace import Workspace
+
+    try:
+        workspace = Workspace.discover(args.path)
+        if workspace is None:
+            raise ValueError(f"No Evok workspace found at {args.path}")
+        graph = workspace.graph(include_build=args.build)
+        for name in graph.order():
+            path = workspace.projects[name].root.relative_to(workspace.root)
+            dependencies = ", ".join(graph.dependencies[name])
+            print(f"{name} ({path})" + (f" -> {dependencies}" if dependencies else ""))
+    except (OSError, TypeError, ValueError) as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def cmd_prune(args: argparse.Namespace) -> int:
     """Report declarations with no observed static import."""
     from evok.ast_scanner import scan_project
@@ -455,6 +473,12 @@ def main(argv: list[str] | None = None) -> int:
     p_scan = subparsers.add_parser("scan", help="Audit AST imports vs declared dependencies")
     p_scan.add_argument("path", nargs="?", default=".", help="Project directory")
 
+    p_workspace = subparsers.add_parser("workspace", help="Inspect a workspace")
+    workspace_actions = p_workspace.add_subparsers(dest="action", required=True)
+    p_graph = workspace_actions.add_parser("graph", help="List local projects and dependencies")
+    p_graph.add_argument("path", nargs="?", default=".", help="Workspace or member directory")
+    p_graph.add_argument("--build", action="store_true", help="Include local build requirements")
+
     # prune
     p_prune = subparsers.add_parser(
         "prune", help="Report declarations without observed static imports"
@@ -556,6 +580,7 @@ def main(argv: list[str] | None = None) -> int:
         "init": cmd_init,
         "build": cmd_build,
         "scan": cmd_scan,
+        "workspace": cmd_workspace_graph,
         "prune": cmd_prune,
         "add": cmd_edit_dependencies,
         "remove": cmd_edit_dependencies,

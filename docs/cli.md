@@ -14,6 +14,22 @@ Select groups from `[dependency-groups]` with `ev lock --group dev` or
 the base dependencies. `ev sync` and `ev run` replay the selection in
 `evok.lock`.
 
+### `ev workspace graph [directory]`
+
+Declare workspace members in the root `pyproject.toml`. An existing
+`[project]` at the root is also a workspace project.
+
+```toml
+[tool.evok.workspace]
+members = ["packages/*"]
+```
+
+Members need distinct distribution names, static versions, and their own
+`pyproject.toml` files. Local edges use ordinary package requirements such as
+`"my-library>=1.0"`. Run the graph command from the root or a member to print
+dependencies before their dependents. Use `--build` to include local build
+requirements.
+
 ### `ev init [directory]`
 Initialize a clean Python project scaffold with `pyproject.toml`, `README.md`, `src/`, and `tests/`.
 
