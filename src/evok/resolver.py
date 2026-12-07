@@ -393,7 +393,11 @@ class Resolver:
                 return []
             candidates = [candidate]
         else:
-            candidates = self.provider.get_candidates(name)
+            try:
+                candidates = self.provider.get_candidates(name)
+            except CandidateUnavailable as error:
+                record(name, str(error))
+                return []
         candidates = [
             candidate
             for candidate in candidates

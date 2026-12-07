@@ -1,18 +1,26 @@
 from dataclasses import replace
+from shutil import copytree
 
 import pytest
 
 from evok.cli import main
 from evok.lockfile import Lockfile, plan_lock, plan_sync
+from evok.resolver import ResolutionError
 from evok.workspace import Workspace
 
 
-def write_project(path, name, dependencies=(), *, workspace=None):
+def write_project(path, name, dependencies=(), *, workspace=None, sources=None, implicit=False):
     path.mkdir(parents=True, exist_ok=True)
     config = path / "pyproject.toml"
     text = f'[project]\nname = "{name}"\nversion = "1.0"\ndependencies = {list(dependencies)!r}\n'
     if workspace is not None:
         text += f"\n[tool.evok.workspace]\nmembers = {list(workspace)!r}\n"
+        if implicit:
+            text += 'source-policy = "implicit"\n'
+    if sources:
+        text += "\n[tool.evok.sources]\n"
+        for distribution, source in sources.items():
+            text += f'{distribution} = {{ {source} = true }}\n'
     config.write_text(text)
     package = path / "src" / name.lower().replace("-", "_").replace(".", "_")
     package.mkdir(parents=True, exist_ok=True)
@@ -21,7 +29,10 @@ def write_project(path, name, dependencies=(), *, workspace=None):
 
 
 def test_workspace_discovers_members_and_orders_active_edges(tmp_path, capsys):
-    write_project(tmp_path, "app", ("local_lib>=1",), workspace=("packages/*",))
+    write_project(
+        tmp_path, "app", ("local_lib>=1",), workspace=("packages/*",),
+        sources={"local-lib": "workspace"},
+    )
     lib = tmp_path / "packages/lib"
     write_project(lib, "local-lib", ('app; python_version < "2"',))
     unrelated = tmp_path / "unrelated"
@@ -39,7 +50,7 @@ def test_workspace_discovers_members_and_orders_active_edges(tmp_path, capsys):
 
 
 def test_workspace_reports_cycles_conflicts_and_duplicate_names(tmp_path):
-    write_project(tmp_path, "app", ("lib",), workspace=("packages/*",))
+    write_project(tmp_path, "app", ("lib",), workspace=("packages/*",), implicit=True)
     lib = tmp_path / "packages/lib"
     write_project(lib, "lib", ("app",))
     with pytest.raises(ValueError, match="app -> lib -> app"):
@@ -73,7 +84,10 @@ def test_workspace_source_requires_a_matching_local_member(wheel_index, tmp_path
 
 @pytest.mark.parametrize("groups", [(), ("test",)])
 def test_workspace_lock_includes_each_projects_requirements_once(wheel_index, tmp_path, groups):
-    config = write_project(tmp_path, "app", ("local-lib",), workspace=("packages/*",))
+    config = write_project(
+        tmp_path, "app", ("local-lib",), workspace=("packages/*",),
+        sources={"local-lib": "workspace"},
+    )
     config.write_text(config.read_text() + '\n[dependency-groups]\ntest = ["tools"]\n')
     write_project(tmp_path / "packages/library", "local-lib", ("base",))
     wheel_index.add("base", "1.0")
@@ -137,7 +151,9 @@ def test_workspace_lock_sync_and_live_edits_from_member(wheel_index, tmp_path, c
 
 
 def test_workspace_builds_selected_project_and_local_build_requirements(tmp_path, capsys):
-    app = write_project(tmp_path, "app", workspace=("packages/*",))
+    app = write_project(
+        tmp_path, "app", workspace=("packages/*",), sources={"local-backend": "workspace"}
+    )
     app.write_text(app.read_text() + '\n[build-system]\nrequires = ["local-backend"]\n')
     backend = tmp_path / "packages/backend"
     write_project(backend, "local-backend")
@@ -160,3 +176,70 @@ def test_workspace_builds_selected_project_and_local_build_requirements(tmp_path
     ]
     assert main(["build", str(backend), "--workspace", "--dry-run"]) == 0
     assert "other-1.0" in capsys.readouterr().out
+
+
+def test_transitive_workspace_collision_requires_a_claim_and_replays_portably(
+    wheel_index, tmp_path
+):
+    root = tmp_path / "original"
+    config = write_project(root, "app", ("parent-lib",), workspace=("packages/*",))
+    write_project(root / "packages/shared", "shared_lib")
+    wheel_index.add("parent-lib", "1.0", ("shared-lib>=1",))
+    remote = wheel_index.add("shared-lib", "9.0")
+    text = config.read_text()
+    with pytest.raises(ResolutionError, match="matching member shared-lib"):
+        plan_lock(root, index_url=wheel_index.url)
+    assert f"{wheel_index.url}shared-lib/" not in wheel_index.requests
+
+    config.write_text(text + "\n[tool.evok.sources]\nShared_Lib = {index = true}\n")
+    lock = plan_lock(root, index_url=wheel_index.url)
+    assert [item.name for item in lock.editables] == ["app"]
+    assert remote in {wheel.url for wheel in lock.wheels}
+    (root / "evok.lock").write_text(lock.to_json())
+
+    moved = tmp_path / "replay"
+    copytree(root, moved)
+    wheel_index.requests.clear()
+    assert plan_sync(moved).wheels == lock.wheels
+    assert not wheel_index.requests
+
+    config.write_text(text + "\n[tool.evok.sources]\nshared-lib = {workspace = true}\n")
+    with pytest.raises(ValueError, match="stale"):
+        plan_sync(root)
+    local = plan_lock(root, index_url=wheel_index.url)
+    assert {item.name for item in local.editables} == {"app", "shared-lib"}
+    assert remote not in {wheel.url for wheel in local.wheels}
+
+
+def test_index_claim_overrides_legacy_mode_and_conflicting_claims_fail(wheel_index, tmp_path):
+    write_project(
+        tmp_path, "app", ("library",), workspace=("packages/*",), implicit=True,
+        sources={"library": "index"},
+    )
+    member = tmp_path / "packages/library"
+    write_project(member, "library")
+    wheel = wheel_index.add("library", "1.0")
+    lock = plan_lock(tmp_path, index_url=wheel_index.url)
+    assert [item.name for item in lock.editables] == ["app"]
+    assert [item.url for item in lock.wheels] == [wheel]
+
+    write_project(member, "library", sources={"Library": "workspace"})
+    with pytest.raises(ValueError, match="Conflicting workspace source declarations for library"):
+        plan_lock(tmp_path, index_url=wheel_index.url)
+
+
+def test_explicit_direct_wheel_can_select_an_unclaimed_workspace_name(wheel_index, tmp_path):
+    artifact = wheel_index.add("library", "1.0")
+    digest = wheel_index.digest(wheel_index.responses[artifact])
+    reference = f"Library @ {artifact}#sha256={digest}"
+    write_project(tmp_path, "app", (reference,), workspace=("packages/*",))
+    write_project(tmp_path / "packages/library", "library")
+    lock = plan_lock(tmp_path, index_url=wheel_index.url)
+    assert [item.name for item in lock.editables] == ["app"]
+    assert [item.direct for item in lock.wheels] == [True]
+
+    write_project(
+        tmp_path, "app", (reference,), workspace=("packages/*",), sources={"library": "index"}
+    )
+    with pytest.raises(ResolutionError, match="conflicts with the index source"):
+        plan_lock(tmp_path, index_url=wheel_index.url)

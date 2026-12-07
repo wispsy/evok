@@ -168,7 +168,10 @@ from their checked-in backend through PEP 517 `backend-path`.
 - [COMPAT-02](https://github.com/wispsy/evok/issues/81) compares ordering and
   explicit specifier decisions with the `packaging` version in the CI lock.
   Candidate selection and prerelease fallback require separate qualification.
-- Define explicit workspace source precedence.
+- [SOURCE-02](https://github.com/wispsy/evok/issues/82) defines explicit
+  workspace and index claims and portable lock replay. Source directories
+  outside workspace membership and source distribution dependencies remain
+  outside the current workspace installer.
 - Define a backend execution protocol for declared PEP 517 and PEP 660
   backends, including build requirements and isolation. Retain the checked-in
   bootstrap for Evok's own build.
@@ -178,6 +181,16 @@ from their checked-in backend through PEP 517 `backend-path`.
 - Reuse verified build outputs from unchanged inputs and rebuild affected
   dependents. Qualify wheel, sdist, and editable targets before expanding to
   application bundles, runtime executables, and deployment artifacts.
+
+### Release gate ledger
+
+| Gate | State | Evidence or remaining work |
+| --- | --- | --- |
+| Source identity | Regression-tested | `tests/test_workspace.py` covers transitive ambiguity, index and workspace selection, direct wheels, and offline replay after relocation. Isolated build requirements still need joint qualification. |
+| Verified project execution | Adopted | `tests/test_run.py` and `tests/test_install.py`. Peaches' development workflow uses the locked command and repair path. |
+| Isolated declared backends | Not implemented | [BUILD-01](https://github.com/wispsy/evok/issues/84) tracks wheel, sdist, editable and external backend qualification. |
+| Build receipts and cache | Not implemented | Qualify source and backend input identity, integrity checks and invalidation before enabling reuse. |
+| Published compatibility | Blocked | Starting main `eb93286` builds Evok 0.6.0 and Evok Build 0.1.1. GitHub and PyPI carry Evok 0.4.0 and Evok Build 0.1.0. Requalify the paired release candidates before publication. |
 
 ## Evok 0.8 runtime and interpreter management
 

@@ -190,6 +190,14 @@ class Lockfile:
             or not self._matches_requirements(inputs)
         ):
             raise ValueError("evok.lock is stale for this project; run ev lock")
+        for wheel in self.wheels:
+            filename = WheelName.parse(wheel.filename)
+            if filename is None:
+                raise ValueError(f"Invalid locked wheel: {wheel.filename}")
+            name = canonical_name(filename.distribution)
+            forbidden = inputs.index_only if wheel.direct else inputs.unclaimed_members
+            if name in forbidden:
+                raise ValueError(f"evok.lock has an incompatible source for {name}; run ev lock")
 
     def _check_host(self) -> None:
         if isinstance(self.target, LockedTarget):

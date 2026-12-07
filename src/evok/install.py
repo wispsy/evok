@@ -22,7 +22,7 @@ from evok.project_files import project_mutex
 from evok.resolver import Candidate, CandidateUnavailable, InMemoryProvider, Resolver
 from evok.targets import ResolutionTarget, TargetContext
 from evok.wheel_install import execute_wheel_install, plan_wheel_install
-from evok.workspace import Workspace, check_workspace_sources, workspace_builder
+from evok.workspace import Workspace, declared_sources, workspace_builder
 
 
 @dataclass(frozen=True)
@@ -63,6 +63,8 @@ class InstallInputs:
     project: Project
     requirements: tuple[str, ...]
     locals: tuple[tuple[EditableProject, Project], ...] = ()
+    index_only: frozenset[str] = frozenset()
+    unclaimed_members: frozenset[str] = frozenset()
 
     @property
     def editables(self) -> tuple[EditableProject, ...]:
@@ -76,24 +78,33 @@ class InstallInputs:
         if workspace is None:
             if not isinstance(project, Project):
                 project = Project.load(project)
-            check_workspace_sources(project, {})
+            sources = declared_sources(project, {})
             _check_python(project, context)
-            return cls(project, project_requirements(project, groups))
+            return cls(project, project_requirements(project, groups), index_only=frozenset(sources))
 
         requirements = group_requirements(workspace.root_project, groups)
         local = []
-        for name in workspace.graph(applies=context.applies).order():
+        local_names = workspace.local_names
+        order = workspace.graph(applies=context.applies).order(tuple(local_names)) if local_names else ()
+        for name in order:
             member = workspace.projects[name]
             _check_python(member, context)
             requirements += project_requirements(member)
             local.append((EditableProject.inspect(name, workspace.root, member), member))
-        return cls(workspace.root_project, requirements, tuple(local))
+        return cls(
+            workspace.root_project,
+            requirements,
+            tuple(local),
+            frozenset(name for name, kind in workspace.sources.items() if kind == "index"),
+            frozenset(workspace.projects) - workspace.sources.keys() - local_names,
+        )
 
 
 class _LocalProvider:
     def __init__(self, index: PyPIProvider, inputs: InstallInputs):
         self.index = index
         self.local = InMemoryProvider()
+        self.inputs = inputs
         self.names = {editable.name for editable, _ in inputs.locals}
         for editable, project in inputs.locals:
             assert project.version is not None
@@ -106,11 +117,17 @@ class _LocalProvider:
     def get_candidates(self, package_name: str) -> list[Candidate]:
         if package_name in self.names:
             return self.local.get_candidates(package_name)
+        if package_name in self.inputs.unclaimed_members:
+            raise CandidateUnavailable(
+                f"Declare workspace = true or index = true for matching member {package_name}"
+            )
         return self.index.get_candidates(package_name)
 
     def get_direct_candidate(self, name: str, reference: str) -> Candidate:
         if name in self.names:
             raise CandidateUnavailable(f"A direct wheel conflicts with workspace member {name}")
+        if name in self.inputs.index_only:
+            raise CandidateUnavailable(f"A direct wheel conflicts with the index source for {name}")
         return self.index.get_direct_candidate(name, reference)
 
 
