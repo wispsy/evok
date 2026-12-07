@@ -172,6 +172,62 @@ def test_direct_wheel_provenance_is_locked_and_installed(wheel_index, tmp_path):
     assert not any("/simple/" in request for request in wheel_index.requests)
 
 
+@pytest.mark.parametrize("absolute", [False, True])
+def test_locked_local_wheel_relocation_and_remapping(wheel_index, tmp_path, absolute):
+    url = wheel_index.add("example-pkg", "1.0")
+    wheel_index.add("example-pkg", "9.0")
+    content = wheel_index.responses[url]
+    digest = wheel_index.digest(content)
+    root = tmp_path / "project"
+    wheel_directory = tmp_path / "external" if absolute else root / "wheels"
+    wheel_directory.mkdir(parents=True)
+    root.mkdir(exist_ok=True)
+    wheel = wheel_directory / url.split("/")[-1]
+    wheel.write_bytes(content)
+    logical_path = wheel if absolute else wheel.relative_to(root)
+    (root / "pyproject.toml").write_text(
+        '[project]\nname = "consumer"\ndependencies = ["example-pkg>=1"]\n'
+        '[tool.evok.sources]\n'
+        f'example-pkg = {{path = {json.dumps(logical_path.as_posix())}, sha256 = "{digest}"}}\n'
+    )
+    command = ["lock", str(root), "--index-url", wheel_index.url]
+    assert main(command) == 0
+    contents = (root / LOCK_NAME).read_text()
+    entry, = json.loads(contents)["wheels"]
+    assert entry["path"] == logical_path.as_posix()
+    assert "url" not in entry
+    moved_root = root.rename(tmp_path / "moved-project")
+    if absolute:
+        moved_wheel = wheel_directory.rename(tmp_path / "moved-external") / wheel.name
+        assert main(["sync", str(moved_root)]) == 1
+        state = moved_root / ".evok"
+        state.mkdir(exist_ok=True)
+        (state / "source-map.toml").write_text(
+            f'example-pkg = {json.dumps(moved_wheel.as_posix())}\n'
+        )
+    else:
+        moved_wheel = moved_root / logical_path
+    assert main(["sync", str(moved_root)]) == 0
+    assert (moved_root / LOCK_NAME).read_text() == contents
+    installed = next(
+        (moved_root / ".evok/venv").glob("lib/python*/site-packages/*.dist-info/direct_url.json")
+    )
+    assert json.loads(installed.read_text())["url"] == moved_wheel.resolve().as_uri()
+    assert not wheel_index.requests
+    previous = (moved_root / ".evok/venv").resolve()
+    moved_wheel.write_bytes(b"substituted artifact")
+    assert main(["sync", str(moved_root)]) == 1
+    assert (moved_root / ".evok/venv").resolve() == previous
+    assert (moved_root / LOCK_NAME).read_text() == contents
+    if not absolute:
+        moved_wheel.unlink()
+        other = tmp_path / wheel.name
+        other.write_bytes(content)
+        moved_wheel.symlink_to(other)
+        assert main(["sync", str(moved_root)]) == 1
+    assert not wheel_index.requests
+
+
 def test_install_from_locked_wheels_replays_artifact_without_index_queries(wheel_index, tmp_path):
     url = wheel_index.add("example", "1.0")
     (tmp_path / "pyproject.toml").write_text(

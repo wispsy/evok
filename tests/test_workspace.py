@@ -245,6 +245,32 @@ def test_explicit_direct_wheel_can_select_an_unclaimed_workspace_name(wheel_inde
         plan_lock(tmp_path, index_url=wheel_index.url)
 
 
+def test_member_local_wheel_claim_uses_manifest_relative_path(wheel_index, tmp_path):
+    root = tmp_path / "workspace"
+    manifest = write_project(root, "app", ("library",), workspace=("packages/*",))
+    member = root / "packages/library"
+    config = write_project(member, "library")
+    url = wheel_index.add("library", "2.0")
+    filename = url.split("/")[-1]
+    content = wheel_index.responses[url]
+    (root / "artifacts").mkdir()
+    (root / "artifacts" / filename).write_bytes(content)
+    config.write_text(
+        config.read_text() + "\n[tool.evok.sources]\n"
+        f'library = {{path = "../../artifacts/{filename}", sha256 = "{wheel_index.digest(content)}"}}\n'
+    )
+    lock = plan_lock(member, index_url=wheel_index.url)
+    assert [item.name for item in lock.editables] == ["app"]
+    assert f'"path": "artifacts/{filename}"' in lock.to_json()
+    replay = plan_lock(root, snapshot=Lockfile.from_json(lock.to_json()))
+    assert replay.to_json() == lock.to_json()
+    assert not wheel_index.requests
+
+    manifest.write_text(manifest.read_text() + "\n[tool.evok.sources]\nlibrary = { workspace = true }\n")
+    with pytest.raises(ValueError, match="Conflicting workspace source declarations for library"):
+        plan_lock(root)
+
+
 def test_virtual_workspace_root_keeps_declared_requirements_without_an_editable(
     wheel_index, tmp_path
 ):
