@@ -84,6 +84,9 @@ class InstallInputs:
             return cls(project, project_requirements(project, groups), index_only=frozenset(sources))
 
         requirements = group_requirements(workspace.root_project, groups)
+        if not workspace.root_is_package:
+            _check_python(workspace.root_project, context)
+            requirements = workspace.root_project.metadata.dependencies + requirements
         local = []
         local_names = workspace.local_names
         order = workspace.graph(applies=context.applies).order(tuple(local_names)) if local_names else ()

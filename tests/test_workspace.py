@@ -243,3 +243,27 @@ def test_explicit_direct_wheel_can_select_an_unclaimed_workspace_name(wheel_inde
     )
     with pytest.raises(ResolutionError, match="conflicts with the index source"):
         plan_lock(tmp_path, index_url=wheel_index.url)
+
+
+def test_virtual_workspace_root_keeps_declared_requirements_without_an_editable(
+    wheel_index, tmp_path
+):
+    root = tmp_path / "pyproject.toml"
+    root.write_text(
+        '[project]\nname = "workspace-only"\nversion = "1.0"\n'
+        'dependencies = ["library", "external"]\n'
+        '[tool.evok.workspace]\nmembers = ["packages/*"]\npackage = false\n'
+        '[tool.evok.sources]\nlibrary = { workspace = true }\n'
+    )
+    write_project(tmp_path / "packages/library", "library")
+    wheel = wheel_index.add("external", "1.0")
+    assert not Workspace.discover(tmp_path).root_is_package
+    lock = plan_lock(tmp_path, index_url=wheel_index.url)
+    assert lock.dependencies == ("library", "external")
+    assert [project.name for project in lock.editables] == ["library"]
+    assert [item.url for item in lock.wheels] == [wheel]
+    assert main(["build", str(tmp_path), "--workspace"]) == 0
+    assert sorted(path.name for path in (tmp_path / "dist").iterdir()) == [
+        "library-1.0-py3-none-any.whl",
+        "library-1.0.tar.gz",
+    ]
