@@ -18,18 +18,22 @@ def run(command, cwd):
     return subprocess.run(command, cwd=cwd, check=True, timeout=180)
 
 
+def backend_wheels(directory: Path | None) -> list[str]:
+    if directory is None:
+        return []
+    wheels = list(directory.resolve().glob("evok_build-*.whl"))
+    if len(wheels) != 1:
+        raise ValueError("Select exactly one local evok-build wheel")
+    return [str(wheels[0])]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     parser.add_argument("--backend-directory", type=Path)
     args = parser.parse_args()
     directory = args.directory.resolve()
-    backend = []
-    if args.backend_directory:
-        wheels = list(args.backend_directory.resolve().glob("evok_build-*.whl"))
-        if len(wheels) != 1:
-            raise ValueError("Select exactly one local evok-build wheel")
-        backend = [str(wheels[0])]
+    backend = backend_wheels(args.backend_directory)
     artifacts = sorted([*directory.glob("*.whl"), *directory.glob("*.tar.gz")])
     if len(artifacts) != 2:
         raise ValueError("Select one wheel and one sdist")

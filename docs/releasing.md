@@ -60,7 +60,8 @@ python scripts/check_release.py dist-backend --distribution evok-build --tag evo
 python scripts/qualify_build.py dist-backend
 ```
 
-If a future Evok release requires a new `evok-build` release, qualify the local
-artifact pair with `python scripts/qualify.py dist --backend-directory dist-backend`
-and publish the backend before Evok. Include the verified backend sdist as a
-formula resource when preparing Evok for Homebrew.
+Qualify candidate pairs with
+`python scripts/qualify.py dist --backend-directory dist-backend`. The Evok
+release workflow installs the backend from PyPI. When preparing the Evok
+0.7 Homebrew formula, supply the verified backend source artifact using
+`--backend-version` and `--backend-sha256`.

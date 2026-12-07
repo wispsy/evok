@@ -1,12 +1,13 @@
 """Qualify native wheel selection and installation from an exact Evok artifact."""
 
+import argparse
 import json
 import os
 import sys
 import tempfile
 from pathlib import Path
 
-from qualify import run
+from qualify import backend_wheels, run
 
 PROJECT = """[project]
 name = "native-wheel-qualification"
@@ -29,7 +30,11 @@ print(extension.name)
 
 
 def main():
-    wheels = list(Path(sys.argv[1]).resolve().glob("evok-*.whl"))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", type=Path)
+    parser.add_argument("--backend-directory", type=Path)
+    args = parser.parse_args()
+    wheels = list(args.directory.resolve().glob("evok-*.whl"))
     if len(wheels) != 1:
         raise ValueError("Select exactly one Evok wheel")
     with tempfile.TemporaryDirectory(prefix="evok-native-") as scratch:
@@ -38,7 +43,11 @@ def main():
         environment = root / "tool"
         run(["uv", "venv", str(environment), "--python", sys.executable], root)
         scripts = environment / "bin"
-        run(["uv", "pip", "install", "--python", str(scripts / "python"), str(wheels[0])], root)
+        run(
+            ["uv", "pip", "install", "--python", str(scripts / "python"), str(wheels[0]),
+             *backend_wheels(args.backend_directory)],
+            root,
+        )
 
         project = root / "project"
         project.mkdir()

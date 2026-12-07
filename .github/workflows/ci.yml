@@ -91,7 +91,7 @@ jobs:
       - run: uv run --no-project python scripts/check_release.py dist-backend --distribution evok-build --tag evok-build-v0.1.1
       - run: uv run --no-project python scripts/qualify.py dist --backend-directory dist-backend
       - run: uv run --no-project python scripts/qualify_pip.py dist dist-backend
-      - run: uv run --no-project python scripts/qualify_native.py dist
+      - run: uv run --no-project python scripts/qualify_native.py dist --backend-directory dist-backend
       - run: uv run --no-project python scripts/qualify_build.py dist-backend
 
   workspace:
