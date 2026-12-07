@@ -119,9 +119,11 @@ For contributor quality checks, run `ev install --group quality` and
 `ev exec -m peaches check src tests packages/evok-build/src`. To produce the
 same syntax, lint, architecture, and advice reports as CI, run
 `ev exec python scripts/qualify_peaches.py dist/quality`.
-The required Python 3.12 CI job runs Peaches syntax verification and a
-deliberate invalid-source control. Lint, architecture, and advice produce
-reports. Ruff and pytest with coverage provide the independent gates.
+CI requires Peaches syntax verification on Python 3.12, 3.13, and 3.14. Each
+job checks malformed source, compile-only errors, and grammar that varies by
+interpreter version. The Python 3.12 job also collects advisory lint,
+architecture, and advice reports. Ruff and pytest with coverage provide
+the independent gates.
 
 ## Programmatic Python API
 
