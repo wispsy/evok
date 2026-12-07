@@ -18,7 +18,13 @@ from pathlib import Path, PurePosixPath
 
 from evok.editable_lock import EditableBuildLock
 from evok.environment_integrity import RECEIPT_NAME
-from evok.index import LocalWheelSource, WheelCandidate, WheelFile, _wheel_metadata
+from evok.index import (
+    LocalDirectorySource,
+    LocalWheelSource,
+    WheelCandidate,
+    WheelFile,
+    _wheel_metadata,
+)
 from evok.install import InstallInputs, _resolve_install, execute_install
 from evok.metadata import PyPISimpleClient, parse_metadata_bytes
 from evok.pep440 import BitPackedVersion
@@ -238,6 +244,9 @@ def _environment(
         workspace_build_sources=workspace.local_names if workspace else frozenset(),
         path_sources={
             name: source for name, source in sources.items() if isinstance(source, LocalWheelSource)
+        },
+        directory_sources={
+            name: source for name, source in sources.items() if isinstance(source, LocalDirectorySource)
         },
         source_root=workspace.root if workspace else project.root,
     )
