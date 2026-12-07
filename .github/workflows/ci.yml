@@ -73,7 +73,17 @@ jobs:
             coverage+=(--line-coverage)
           fi
           uv pip install --python "$work/reference/bin/python" "$work/dist"/evok-*.whl 'evok-build==0.1.1' "${reference[@]}"
-          uv pip install --python "$work/native/bin/python" "$work/dist"/evok-*.whl 'evok-build==0.1.1' 'peaches==0.6.0'
+          peaches_wheel=$("$work/native/bin/python" - ".github/locks/quality-python-$PYTHON_VERSION.lock" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          lock = json.loads(Path(sys.argv[1]).read_bytes())
+          wheel = next(item for item in lock["wheels"] if item["filename"].startswith("peaches-"))
+          print(f'peaches @ {wheel["url"]}#sha256={wheel["sha256"]}')
+          PY
+          )
+          uv pip install --python "$work/native/bin/python" "$work/dist"/evok-*.whl 'evok-build==0.1.1' "$peaches_wheel"
           "$work/native/bin/python" -I -m peaches lint --profile wispsy-core-v1 src packages/evok-build/src tests
           "$work/reference/bin/python" "$RUNNER_TEMP/peaches-qualification/scripts/qualify_evok.py" "$work/source" \
             --pytest-python "$work/reference/bin/python" --native-python "$work/native/bin/python" "${coverage[@]}"
