@@ -343,6 +343,13 @@ class InstallPlan:
         direct = sorted((wheel.filename, wheel.url) for wheel in self.wheels if wheel.direct)
         if direct:
             inputs["direct"] = direct
+        direct_archives = sorted(
+            (wheel.filename, wheel.source.sha256)
+            for wheel in self.wheels
+            if wheel.direct and isinstance(wheel, SourceWheelFile) and isinstance(wheel.source, SdistFile)
+        )
+        if direct_archives:
+            inputs["direct_archives"] = direct_archives
         if self.editables:
             inputs["editables"] = [
                 (item.name, item.path, item.sha256) if item.build is None
