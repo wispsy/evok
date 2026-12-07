@@ -1,4 +1,4 @@
-"""Collect advisory Peaches reports through Evok's locked command interface."""
+"""Require Peaches syntax verification and collect advisory reports."""
 
 import argparse
 import json
@@ -21,6 +21,7 @@ def main() -> None:
         "architecture": ("arch", "--source-root", _ROOTS[0], "--source-root", _ROOTS[1]),
         "advice": ("advise", *_ROOTS),
     }
+    syntax_failed = False
     for label, command in checks.items():
         report_path = args.output / f"{label}.json"
         report_path.unlink(missing_ok=True)
@@ -36,7 +37,11 @@ def main() -> None:
         if not isinstance(payload, dict):
             raise SystemExit(f"Peaches {label} did not produce a JSON report")
         report_path.write_bytes(result.stdout)
+        if label == "syntax":
+            syntax_failed = result.returncode != 0 or payload.get("passed") is not True
         print(f"Peaches {label}: {'findings reported' if result.returncode else 'completed'}")
+    if syntax_failed:
+        raise SystemExit("Peaches syntax verification failed")
 
 
 if __name__ == "__main__":

@@ -48,27 +48,23 @@ jobs:
       - name: Compare version matching with packaging
         run: .evok/venv/bin/python scripts/qualify_specifiers.py
 
-  quality:
-    name: Peaches advisory reports
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9
-        with:
-          version: '0.13.9'
-          python-version: '3.12'
       - name: Install the locked quality tools
-        env:
-          PYTHONPATH: src:packages/evok-build/src
+        if: matrix.python-version == '3.12'
         run: >-
           uv run --no-project --python 3.12 python -m evok install
           --group quality --locked-wheels .github/locks/quality-python-3.12.lock
-      - name: Generate Peaches reports
+      - name: Require Peaches syntax verification and collect advisory reports
+        if: matrix.python-version == '3.12'
         run: .evok/venv/bin/python scripts/qualify_peaches.py "$RUNNER_TEMP/peaches-reports"
+      - name: Verify syntax gate rejects malformed Python
+        if: matrix.python-version == '3.12'
+        run: |
+          printf 'def invalid(:\n' > "$RUNNER_TEMP/syntax-control.py"
+          check_status=0
+          .evok/venv/bin/ev exec peaches check "$RUNNER_TEMP/syntax-control.py" --json || check_status=$?
+          test "$check_status" -eq 1
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: always()
+        if: always() && matrix.python-version == '3.12'
         with:
           name: peaches-reports
           path: ${{ runner.temp }}/peaches-reports
