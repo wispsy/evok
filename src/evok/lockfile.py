@@ -11,6 +11,7 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from evok.dependency_groups import group_requirements, normalize_groups
+from evok.editable_lock import EditableBuildLock
 from evok.environment_integrity import verify
 from evok.index import LocalWheelFile, LocalWheelSource, WheelFile
 from evok.install import EditableProject, InstallInputs, InstallPlan, _provision, _resolve_install
@@ -59,6 +60,10 @@ class Lockfile:
             if not portable:
                 raise ValueError("Local wheels require a portable lock target")
             version = 4
+        if any(editable.build is not None for editable in self.editables):
+            if not portable:
+                raise ValueError("Declared editables require a portable lock target")
+            version = 5
         return (
             json.dumps(
                 {
@@ -72,7 +77,10 @@ class Lockfile:
                     "index": self.index_url,
                     "wheels": [_wheel_record(wheel) for wheel in self.wheels],
                     **(
-                        {"editables": [asdict(editable) for editable in self.editables]}
+                        {"editables": [
+                            {key: value for key, value in asdict(editable).items() if value is not None}
+                            for editable in self.editables
+                        ]}
                         if self.editables
                         else {}
                     ),
@@ -89,7 +97,7 @@ class Lockfile:
         if not isinstance(data, dict) or "version" not in data:
             raise ValueError("Invalid Evok lockfile structure")
         version = data.get("version")
-        if type(version) is not int or version not in (1, 2, 3, 4):
+        if type(version) is not int or version not in (1, 2, 3, 4, 5):
             raise ValueError("Unsupported Evok lockfile version")
         keys = {"version", "project", "target", "index", "wheels"}
         if version >= 2 and "editables" in data:
@@ -164,11 +172,17 @@ class Lockfile:
         editables = []
         paths = set()
         for item in local:
-            if not isinstance(item, dict) or set(item) != {"name", "path", "sha256"}:
-                raise ValueError("Invalid editable project in Evok lockfile")
-            if any(not isinstance(value, str) for value in item.values()):
+            if not isinstance(item, dict):
+                raise TypeError("Invalid editable project in Evok lockfile")
+            fields = {"name", "path", "sha256"}
+            if version >= 5 and "build" in item:
+                fields.add("build")
+            if set(item) != fields or any(
+                not isinstance(value, str) for key, value in item.items() if key != "build"
+            ):
                 raise ValueError("Invalid editable project fields in Evok lockfile")
-            editable = EditableProject(**item)
+            parsed = item | {"build": EditableBuildLock.read(item["build"])} if "build" in item else item
+            editable = EditableProject(**parsed)
             path = Path(editable.path)
             if (
                 not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", editable.name)
@@ -204,7 +218,9 @@ class Lockfile:
             if isinstance(self.target, LockedTarget)
             else ResolutionTarget.current()
         )
-        inputs = InstallInputs.load(project, self.groups, context)
+        inputs = InstallInputs.load(
+            project, self.groups, context, index_url=self.index_url, recorded_editables=self.editables
+        )
         if (
             self.requires_python != inputs.project.metadata.requires_python
             or self.editables != inputs.editables
@@ -231,6 +247,8 @@ class Lockfile:
     def _matches_requirements(self, inputs: InstallInputs) -> bool:
         if self.dependencies == inputs.requirements:
             return True
+        if any(editable.build is not None for editable in inputs.editables):
+            return False
 
         # Evok 0.5.0 recorded base requirements twice for each project without
         # selected groups, plus an extra copy for the root of an ungrouped workspace.
@@ -311,10 +329,11 @@ def plan_lock(
     """Resolve once and record the exact installable artifacts without writing a file."""
     groups = normalize_groups(groups)
     context = TargetContext(target or ResolutionTarget.current())
-    inputs = InstallInputs.load(project, groups, context)
+    selected_index = snapshot.index_url if snapshot else index_url
+    inputs = InstallInputs.load(project, groups, context, index_url=selected_index)
     plan = _resolve_install(
         inputs,
-        snapshot.index_url if snapshot else index_url,
+        selected_index,
         context,
         locked_wheels=snapshot.wheels if snapshot else None,
     )

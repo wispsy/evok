@@ -152,6 +152,75 @@ def test_declared_backend_path_must_stay_within_project(tmp_path, capsys):
     assert not (project / "dist").exists()
 
 
+def test_locked_declared_editable_keeps_live_source_and_replays_build_inputs(
+    wheel_index, tmp_path, capsys,
+):
+    root = tmp_path / "consumer"
+    _project(
+        root,
+        """\
+import importlib.util
+from evok_build.backend import build_editable as native_editable
+from evok_build.backend import prepare_metadata_for_build_editable
+
+assert importlib.util.find_spec("build_bootstrap") is not None
+
+def get_requires_for_build_editable(config_settings=None):
+    assert importlib.util.find_spec("build_addon") is None
+    return ["build-addon"]
+
+def build_editable(wheel_directory, config_settings=None, metadata_directory=None):
+    assert importlib.util.find_spec("build_addon") is not None
+    assert metadata_directory is not None
+    return native_editable(wheel_directory, config_settings, metadata_directory)
+""",
+        requires='["build-bootstrap"]',
+    )
+    config = root / "pyproject.toml"
+    config.write_text(
+        config.read_text().replace('version = "1.0"', 'version = "1.0"\ndependencies = ["runtime"]')
+        + "\n[tool.evok.workspace]\nmembers = []\n"
+    )
+    for name in ("build-bootstrap", "build-addon", "runtime"):
+        wheel_index.add(name, "1.0")
+    assert main(["install", str(root), "--index-url", wheel_index.url]) == 0
+    lock = root / "evok.lock"
+    before = lock.read_bytes()
+    record = json.loads(before)["editables"][0]["build"]
+    assert [wheel["filename"] for wheel in record["bootstrap"]] == [
+        "build_bootstrap-1.0-py3-none-any.whl",
+    ]
+    assert [wheel["filename"] for wheel in record["build"]] == [
+        "build_addon-1.0-py3-none-any.whl", "build_bootstrap-1.0-py3-none-any.whl",
+    ]
+    old_env = (root / ".evok/venv").resolve()
+    source = root / "src/example/__init__.py"
+    source.write_text("VALUE = 400\n")
+    probe = "import example, runtime; assert example.VALUE == 400"
+    subprocess.run([old_env / "bin/python", "-I", "-c", probe], check=True)
+    assert main(["sync", str(root)]) == 0
+    assert (root / ".evok/venv").resolve() == old_env
+    wheel_index.requests.clear()
+    wheel_index.responses.clear()
+    support = next(old_env.glob("lib/python*/site-packages/*editable*.pth"), None)
+    if support is None:
+        support = next(old_env.glob("lib/python*/site-packages/example.pth"))
+    support.write_text("# damaged\n")
+    assert main(["sync", str(root)]) == 0
+    current = (root / ".evok/venv").resolve()
+    assert current != old_env
+    subprocess.run([current / "bin/python", "-I", "-c", probe], check=True)
+    assert not wheel_index.requests
+    assert lock.read_bytes() == before
+    hook = root / "backend/fixture_backend.py"
+    hook.write_text(hook.read_text() + "\nraise RuntimeError('failed edited backend')\n")
+    assert main(["sync", str(root)]) == 1
+    assert "stale" in capsys.readouterr().err
+    assert main(["install", str(root), "--index-url", wheel_index.url]) == 1
+    assert (root / ".evok/venv").resolve() == current
+    assert lock.read_bytes() == before
+
+
 def test_declared_build_installs_explicit_workspace_build_requirements(wheel_index, tmp_path):
     workspace = tmp_path / "workspace"
     backend_member = workspace / "backend"

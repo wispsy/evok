@@ -9,10 +9,11 @@ import sys
 import tempfile
 import venv
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 from evok.dependency_groups import group_requirements, project_requirements
+from evok.editable_lock import EditableBuildLock, editable_configuration
 from evok.environment_integrity import snapshot, verify
 from evok.index import LocalWheelFile, LocalWheelSource, PyPIProvider, WheelCandidate, WheelFile
 from evok.metadata import PyPISimpleClient
@@ -34,6 +35,7 @@ class EditableProject:
     name: str
     path: str
     sha256: str
+    build: EditableBuildLock | None = None
 
     @classmethod
     def inspect(cls, name: str, root: Path, project: Project) -> EditableProject:
@@ -77,7 +79,9 @@ class InstallInputs:
 
     @classmethod
     def load(
-        cls, project: Project | Path | str, groups: tuple[str, ...], context: TargetContext
+        cls, project: Project | Path | str, groups: tuple[str, ...], context: TargetContext,
+        *, index_url: str = "https://pypi.org/simple/",
+        recorded_editables: tuple[EditableProject, ...] | None = None,
     ) -> InstallInputs:
         workspace = Workspace.discover(project.root if isinstance(project, Project) else project)
         if workspace is None:
@@ -99,11 +103,40 @@ class InstallInputs:
         local = []
         local_names = workspace.local_names
         order = workspace.graph(applies=context.applies).order(tuple(local_names)) if local_names else ()
+        recorded = (
+            {editable.name: editable for editable in recorded_editables}
+            if recorded_editables is not None else None
+        )
         for name in order:
             member = workspace.projects[name]
             _check_python(member, context)
-            requirements += project_requirements(member)
-            local.append((EditableProject.inspect(name, workspace.root, member), member))
+            if member.build_system.backend in (None, "evok_build.backend", "uv_build"):
+                requirements += project_requirements(member)
+                editable = EditableProject.inspect(name, workspace.root, member)
+            else:
+                path = member.root.relative_to(workspace.root).as_posix()
+                configuration = editable_configuration(member)
+                if recorded is None:
+                    from evok.declared_build import build_locked_editable
+
+                    if context.target != ResolutionTarget.current():
+                        raise ValueError("Declared editable metadata must be resolved on the target interpreter")
+                    _, _, build = build_locked_editable(member.root, index_url)
+                    if editable_configuration(Project.load(member.root)) != configuration:
+                        raise ValueError(f"Editable configuration changed during resolution: {name}")
+                    editable = EditableProject(name, path, configuration, build)
+                else:
+                    editable = recorded.get(name)
+                    if (
+                        editable is None or editable.build is None
+                        or editable.path != path or editable.sha256 != configuration
+                    ):
+                        raise ValueError(f"Declared editable lock is stale for {name}; run ev lock")
+                needs_python = editable.build.requires_python
+                if needs_python and not context.allows_python(needs_python):
+                    raise ValueError(f"{name} editable metadata requires Python {needs_python}")
+                requirements += editable.build.dependencies
+            local.append((editable, member))
         return cls(
             workspace.root_project,
             requirements,
@@ -129,10 +162,15 @@ class _LocalProvider:
         self.names = {editable.name for editable, _ in inputs.locals}
         for editable, project in inputs.locals:
             assert project.version is not None
+            build = editable.build
             self.local.add_package(
                 editable.name,
                 project.version,
-                optional_dependencies=project.metadata.optional_dependencies,
+                list(build.dependencies) if build else None,
+                optional_dependencies=(
+                    {extra: () for extra in build.extras}
+                    if build else project.metadata.optional_dependencies
+                ),
             )
 
     def get_candidates(self, package_name: str) -> list[Candidate]:
@@ -207,7 +245,11 @@ class InstallPlan:
         if direct:
             inputs["direct"] = direct
         if self.editables:
-            inputs["editables"] = [(item.name, item.path, item.sha256) for item in self.editables]
+            inputs["editables"] = [
+                (item.name, item.path, item.sha256) if item.build is None
+                else (item.name, item.path, item.sha256, asdict(item.build))
+                for item in self.editables
+            ]
         return hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
 
 
@@ -219,7 +261,9 @@ def plan_install(
 ) -> InstallPlan:
     """Resolve a project's static dependencies without writing to the project."""
     context = TargetContext(ResolutionTarget.current())
-    return _resolve_install(InstallInputs.load(project, groups, context), index_url, context)
+    return _resolve_install(
+        InstallInputs.load(project, groups, context, index_url=index_url), index_url, context
+    )
 
 
 def _check_python(project: Project, context: TargetContext) -> None:
@@ -300,6 +344,20 @@ def _provision(plan: InstallPlan, store: ProjectEnvironments) -> Path:
             records.append(install.record)
         for editable in plan.editables:
             project = Project.load(store.root / editable.path)
+            if editable.build is not None:
+                from evok.declared_build import build_locked_editable
+
+                if editable_configuration(project) != editable.sha256:
+                    raise ValueError(f"Editable configuration changed before installation: {editable.name}")
+                filename, content, _ = build_locked_editable(project.root, plan.index_url, editable.build)
+                if editable_configuration(Project.load(project.root)) != editable.sha256:
+                    raise ValueError(f"Editable configuration changed during installation: {editable.name}")
+                install = plan_wheel_install(
+                    environment, filename, content, editable_root=project.root
+                )
+                execute_wheel_install(install, content)
+                records.append(install.record)
+                continue
             if EditableProject.inspect(editable.name, store.root, project) != editable:
                 raise ValueError(f"Editable project changed before installation: {editable.name}")
             builder = workspace_builder(project)

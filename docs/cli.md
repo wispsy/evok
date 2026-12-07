@@ -74,6 +74,25 @@ installation can replay local wheels and previously cached index wheels
 without contacting an index. Directory and source distribution dependencies
 require separate source support.
 
+### Locked declared editables
+
+Workspaces install selected projects editably. A selected project with a
+declared PEP 660 backend can use the ordinary `ev install` and `ev sync`
+commands on its target interpreter. The lock stores the backend-produced
+metadata digest, runtime dependencies, and exact wheel identities for
+bootstrap and hook-provided build requirements. This workflow currently
+supports index wheels for editable build dependencies. It replays
+offline when the required wheels are in Evok's artifact cache.
+
+Ordinary source edits take effect through the editable installation.
+Evok checks the manifest, setuptools configuration files, declared
+readme and license files, and in-tree backend inputs. Add any other
+metadata inputs to `[tool.evok.editable].metadata-inputs` as
+project-relative file paths. Projects with dynamic metadata must declare
+their metadata inputs. Refresh the lock when these files change.
+Editable wheels are rebuilt as needed in a temporary directory.
+An unsuccessful replacement preserves the prior environment and lock.
+
 ### Install and run within a workspace
 
 `ev lock`, `ev install`, `ev sync`, and `ev env` share the workspace root's
