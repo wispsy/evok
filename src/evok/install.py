@@ -8,7 +8,7 @@ import shutil
 import sys
 import tempfile
 import venv
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -67,7 +67,7 @@ class InstallInputs:
     locals: tuple[tuple[EditableProject, Project], ...] = ()
     index_only: frozenset[str] = frozenset()
     unclaimed_members: frozenset[str] = frozenset()
-    unavailable_workspace: frozenset[str] = frozenset()
+    workspace_build_sources: frozenset[str] = frozenset()
     path_sources: Mapping[str, LocalWheelSource] = field(default_factory=dict)
     source_root: Path | None = None
 
@@ -116,10 +116,16 @@ class InstallInputs:
 
 
 class _LocalProvider:
-    def __init__(self, index: PyPIProvider, inputs: InstallInputs):
+    def __init__(
+        self,
+        index: PyPIProvider,
+        inputs: InstallInputs,
+        build_candidate: Callable[[str], WheelCandidate] | None,
+    ):
         self.index = index
         self.local = InMemoryProvider()
         self.inputs = inputs
+        self.build_candidate = build_candidate
         self.names = {editable.name for editable, _ in inputs.locals}
         for editable, project in inputs.locals:
             assert project.version is not None
@@ -152,8 +158,9 @@ class _LocalProvider:
             )]
         if package_name in self.names:
             return self.local.get_candidates(package_name)
-        if package_name in self.inputs.unavailable_workspace:
-            raise CandidateUnavailable(f"Workspace source for {package_name} is unavailable for isolated builds")
+        if package_name in self.inputs.workspace_build_sources:
+            assert self.build_candidate is not None
+            return [self.build_candidate(package_name)]
         if package_name in self.inputs.unclaimed_members:
             raise CandidateUnavailable(
                 f"Declare workspace = true or index = true for matching member {package_name}"
@@ -163,7 +170,7 @@ class _LocalProvider:
     def get_direct_candidate(self, name: str, reference: str) -> Candidate:
         if name in self.inputs.path_sources:
             raise CandidateUnavailable(f"A direct wheel conflicts with the local source for {name}")
-        if name in self.names or name in self.inputs.unavailable_workspace:
+        if name in self.names or name in self.inputs.workspace_build_sources:
             raise CandidateUnavailable(f"A direct wheel conflicts with workspace member {name}")
         if name in self.inputs.index_only:
             raise CandidateUnavailable(f"A direct wheel conflicts with the index source for {name}")
@@ -228,11 +235,12 @@ def _resolve_install(
     locked_wheels: tuple[WheelFile, ...] | None = None,
     *,
     allow_new_wheels: bool = False,
+    build_candidate: Callable[[str], WheelCandidate] | None = None,
 ) -> InstallPlan:
     provider = PyPIProvider(
         index_url, context=context, locked_wheels=locked_wheels, allow_new_wheels=allow_new_wheels
     )
-    graph = Resolver(_LocalProvider(provider, inputs), applies=context.applies).resolve(
+    graph = Resolver(_LocalProvider(provider, inputs, build_candidate), applies=context.applies).resolve(
         list(inputs.requirements)
     )
     local_names = {editable.name for editable in inputs.editables}

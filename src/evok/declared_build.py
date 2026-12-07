@@ -17,13 +17,13 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path, PurePosixPath
 
 from evok.environment_integrity import RECEIPT_NAME
-from evok.index import LocalWheelSource, WheelFile, _wheel_metadata
+from evok.index import LocalWheelSource, WheelCandidate, WheelFile, _wheel_metadata
 from evok.install import InstallInputs, _resolve_install, execute_install
-from evok.metadata import parse_metadata_bytes
+from evok.metadata import PyPISimpleClient, parse_metadata_bytes
 from evok.pep440 import BitPackedVersion
 from evok.project import Project
 from evok.project_files import project_mutex
-from evok.resolver import InMemoryProvider, Resolver, canonical_name
+from evok.resolver import CandidateUnavailable, InMemoryProvider, Resolver, canonical_name
 from evok.targets import ResolutionTarget, TargetContext
 from evok.wheel_install import WheelInstallPlan, execute_wheel_install, plan_wheel_install
 from evok.workspace import Workspace, declared_sources
@@ -42,6 +42,18 @@ class DeclaredArtifact:
     metadata_prepared: bool
     input_sha256: str | None = None
     cache: str = "disabled"
+    workspace_requirements: tuple[WorkspaceBuildRequirement, ...] = ()
+
+
+@dataclass(frozen=True)
+class WorkspaceBuildRequirement:
+    name: str
+    path: str
+    pyproject_sha256: str
+    filename: str
+    sha256: str
+    requirements: tuple[tuple[str, str], ...]
+    workspace_requirements: tuple[WorkspaceBuildRequirement, ...]
 
 
 @dataclass(frozen=True)
@@ -59,6 +71,8 @@ class BuildReceipt:
         data = asdict(self)
         for item in data["artifacts"]:
             item["filename"] = item.pop("path").name
+            if not item["workspace_requirements"]:
+                del item["workspace_requirements"]
         cache = "enabled" if any(item.cache != "disabled" for item in self.artifacts) else "disabled"
         return (
             json.dumps(
@@ -141,16 +155,72 @@ def _hook(
     return True, value
 
 
+@dataclass(frozen=True, kw_only=True)
+class _WorkspaceBuildWheel(WheelFile):
+    artifact_path: Path
+    source: WorkspaceBuildRequirement
+
+    def download(self, client: PyPISimpleClient) -> bytes:
+        content = self.artifact_path.read_bytes()
+        if hashlib.sha256(content).hexdigest() != self.sha256:
+            raise BuildError(f"Workspace build requirement changed: {self.filename}")
+        return content
+
+
+class _WorkspaceBuilds:
+    def __init__(self, project: Project, state: Path, index_url: str):
+        self.workspace = Workspace.discover(project.root)
+        self.state = state
+        self.index_url = index_url
+        self.built: dict[str, _WorkspaceBuildWheel] = {}
+
+    def candidate(self, name: str, context: TargetContext, chain: tuple[str, ...]) -> WheelCandidate:
+        assert self.workspace is not None
+        project = self.workspace.projects[name]
+        if name in chain:
+            raise BuildError(f"Workspace build dependency cycle: {' -> '.join((*chain, name))}")
+        requires_python = project.metadata.requires_python
+        if requires_python and not context.allows_python(requires_python):
+            raise CandidateUnavailable(f"{name} requires Python {requires_python}")
+        if name not in self.built:
+            project, _, backend_path = _load_backend(project.root)
+            manifest = project.root / "pyproject.toml"
+            configuration = hashlib.sha256(manifest.read_bytes()).hexdigest()
+            artifact, _ = _build(
+                project, self.state / name, self.index_url, backend_path, "wheel", None,
+                self, (*chain, name),
+            )
+            if hashlib.sha256(manifest.read_bytes()).hexdigest() != configuration:
+                raise BuildError(f"Workspace build requirement configuration changed: {name}")
+            filename = artifact.path.name
+            source = WorkspaceBuildRequirement(
+                name, project.root.relative_to(self.workspace.root).as_posix(),
+                configuration, filename, artifact.sha256, artifact.requirements,
+                artifact.workspace_requirements,
+            )
+            self.built[name] = _WorkspaceBuildWheel(
+                filename, artifact.path.as_uri(), artifact.sha256,
+                artifact_path=artifact.path, source=source,
+            )
+        assert project.version is not None
+        return WheelCandidate(
+            name, BitPackedVersion(project.version), wheel=self.built[name],
+            _client=PyPISimpleClient(self.index_url), _context=context, use_archive=True,
+        )
+
+
 def _environment(
     project: Project,
     state: Path,
     index_url: str,
     requirements: tuple[str, ...],
+    workspace_builds: _WorkspaceBuilds,
+    chain: tuple[str, ...],
     previous: tuple[WheelFile, ...] | None = None,
 ):
     manifest = state / "pyproject.toml"
     manifest.write_text('[project]\nname = "build-environment"\n', encoding="utf-8")
-    workspace = Workspace.discover(project.root)
+    workspace = workspace_builds.workspace
     sources = workspace.sources if workspace else declared_sources(project, {})
     index_only = frozenset(name for name, kind in sources.items() if kind == "index")
     inputs = InstallInputs(
@@ -162,7 +232,7 @@ def _environment(
             if workspace
             else frozenset()
         ),
-        unavailable_workspace=workspace.local_names if workspace else frozenset(),
+        workspace_build_sources=workspace.local_names if workspace else frozenset(),
         path_sources={
             name: source for name, source in sources.items() if isinstance(source, LocalWheelSource)
         },
@@ -170,7 +240,11 @@ def _environment(
     )
     context = TargetContext(ResolutionTarget.current())
     plan = _resolve_install(
-        inputs, index_url, context, previous, allow_new_wheels=previous is not None
+        inputs, index_url, context,
+        tuple(wheel for wheel in previous if not isinstance(wheel, _WorkspaceBuildWheel))
+        if previous is not None else None,
+        allow_new_wheels=previous is not None,
+        build_candidate=lambda name: workspace_builds.candidate(name, context, chain),
     )
     return execute_install(plan).resolve(), plan.wheels
 
@@ -221,10 +295,12 @@ def _build(
     backend_path: tuple[Path, ...],
     target: str,
     config_settings: dict | None,
+    workspace_builds: _WorkspaceBuilds,
+    chain: tuple[str, ...],
 ):
-    state.mkdir()
+    state.mkdir(parents=True)
     bootstrap = project.build_system.requires
-    environment, wheels = _environment(project, state, index_url, bootstrap)
+    environment, wheels = _environment(project, state, index_url, bootstrap, workspace_builds, chain)
     has_requirements, additions = _hook(
         project,
         environment,
@@ -241,7 +317,7 @@ def _build(
             raise BuildError("Backend build requirements must be a list of strings")
         if additions:
             environment, wheels = _environment(
-                project, state, index_url, (*bootstrap, *additions), wheels
+                project, state, index_url, (*bootstrap, *additions), workspace_builds, chain, wheels
             )
 
     output = state / "artifacts"
@@ -297,6 +373,9 @@ def _build(
         digest,
         tuple((wheel.filename, wheel.sha256) for wheel in wheels),
         prepared is not None,
+        workspace_requirements=tuple(
+            wheel.source for wheel in wheels if isinstance(wheel, _WorkspaceBuildWheel)
+        ),
     )
     return artifact, identity
 
@@ -329,9 +408,14 @@ def build_declared(
     destination = Path(dist).resolve()
     with tempfile.TemporaryDirectory(prefix="evok-declared-") as temporary:
         state = Path(temporary).resolve()
+        workspace_builds = _WorkspaceBuilds(project, state / "workspace", index_url)
+        chain = (canonical_name(project.name),) if project.name else ()
         artifacts, identities = zip(
             *(
-                _build(project, state / target, index_url, backend_path, target, config_settings)
+                _build(
+                    project, state / target, index_url, backend_path, target, config_settings,
+                    workspace_builds, chain,
+                )
                 for target in ("wheel", "sdist")
             ),
             strict=True,
@@ -389,13 +473,16 @@ def install_declared_editable(
         raise BuildError("Editable hooks require an environment without system site packages")
 
     with tempfile.TemporaryDirectory(prefix="evok-editable-hook-") as temporary:
+        state = Path(temporary).resolve()
         artifact, _ = _build(
             project,
-            Path(temporary).resolve() / "editable",
+            state / "editable",
             index_url,
             backend_path,
             "editable",
             config_settings,
+            _WorkspaceBuilds(project, state / "workspace", index_url),
+            (canonical_name(project.name),) if project.name else (),
         )
         content = artifact.path.read_bytes()
         metadata = parse_metadata_bytes(_wheel_metadata(content))

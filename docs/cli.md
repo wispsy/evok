@@ -137,11 +137,23 @@ ev build --backend declared --receipt build-receipt.json
 
 The receipt records the backend, interpreter and platform, project manifest
 digest, selected build wheel digests, artifact digests, and verification.
-Config keys are recorded without their values. Declared builds always
-execute the backend. Build dependency isolation permits trusted backend code
-to read and write its working directory and run subprocesses. General
-workspace build dependencies, declared editable installation, and cache
-reuse remain separate capabilities.
+Config keys are recorded without their values. When a build requirement
+has a workspace source, Evok builds its wheel before installing it into the
+isolated environment. Bootstrap, hook-provided, and transitive requirements
+use the same workspace and index source policy. For example, to build a
+consumer using a backend supplied by its workspace, declare the backend in
+the consumer's `build-system.requires`, select it with
+`{ workspace = true }` in `[tool.evok.sources]`, and run
+`ev build path/to/consumer --backend declared`. Each local build dependency
+needs a declared build backend. Build dependency cycles report the chain.
+
+Receipts include the workspace-relative path, manifest digest, and wheel
+digest of each selected workspace build dependency, including its own build
+requirements. A verified requirement wheel can be shared within a single
+build invocation. Declared artifact caching remains disabled across
+invocations. Workspace projects are installed as wheels in the build
+environment. Trusted backend code can read or write its working directory
+and run subprocesses.
 
 Use `ev build --cache --receipt build-receipt.json` to reuse verified native
 wheel and sdist output. The cache keys account for the build target, Python
