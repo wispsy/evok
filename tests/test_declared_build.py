@@ -6,7 +6,7 @@ from pathlib import Path
 from venv import EnvBuilder
 
 import pytest
-from evok_build import backend
+from evok_build import Builder, backend
 
 from evok.cli import main
 from evok.declared_build import BuildError, install_declared_editable
@@ -219,6 +219,38 @@ def build_editable(wheel_directory, config_settings=None, metadata_directory=Non
     assert main(["install", str(root), "--index-url", wheel_index.url]) == 1
     assert (root / ".evok/venv").resolve() == current
     assert lock.read_bytes() == before
+
+
+def test_workspace_replaces_locked_declared_editable_with_wheel_and_back(tmp_path):
+    member = tmp_path / "member"
+    _project(member, "from evok_build.backend import build_editable\n")
+    manifest = tmp_path / "pyproject.toml"
+    workspace = (
+        '[project]\nname = "consumer"\ndependencies = ["example"]\n'
+        '[tool.evok.workspace]\npackage = false\nmembers = ["member"]\n'
+        '[tool.evok.sources]\n'
+    )
+    declared = workspace + "example = {workspace = true}\n"
+    manifest.write_text(declared)
+    command = ["install", str(tmp_path)]
+    assert main(command) == 0
+    link = tmp_path / ".evok/venv"
+    editable = link.resolve()
+    provenance = next(editable.glob("lib/python*/site-packages/example-*.dist-info/direct_url.json"))
+    assert json.loads(provenance.read_text())["dir_info"] == {"editable": True}
+    builder = Builder(member)
+    artifact = builder.execute(builder.plan("wheel"), tmp_path / "wheels")
+    path = artifact.path.relative_to(tmp_path).as_posix()
+    manifest.write_text(
+        workspace + f'example = {{path = "{path}", sha256 = "{artifact.sha256}"}}\n'
+    )
+    assert main(command) == 0
+    assert link.resolve() != editable
+    provenance = next(link.glob("lib/python*/site-packages/example-*.dist-info/direct_url.json"))
+    assert json.loads(provenance.read_text())["archive_info"]["hashes"] == {"sha256": artifact.sha256}
+    manifest.write_text(declared)
+    assert main(command) == 0
+    assert link.resolve() == editable
 
 
 def test_declared_build_installs_explicit_workspace_build_requirements(wheel_index, tmp_path):
