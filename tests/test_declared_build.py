@@ -152,6 +152,100 @@ def test_declared_backend_path_must_stay_within_project(tmp_path, capsys):
     assert not (project / "dist").exists()
 
 
+def test_declared_build_installs_explicit_workspace_build_requirements(wheel_index, tmp_path):
+    workspace = tmp_path / "workspace"
+    backend_member = workspace / "backend"
+    shutil.copytree(Path(backend.__file__).parent, backend_member / "src/evok_build")
+    (backend_member / "pyproject.toml").write_text(
+        '[project]\nname = "evok-build"\nversion = "1.0"\n'
+        '[build-system]\nrequires = []\nbuild-backend = "evok_build.backend"\n'
+        'backend-path = ["src"]\n'
+    )
+    consumer = workspace / "consumer"
+    _project(consumer, "")
+    (consumer / "pyproject.toml").write_text(
+        '[project]\nname = "example"\nversion = "1.0"\n'
+        '[build-system]\nrequires = ["local-build>=1"]\nbuild-backend = "local_build"\n'
+    )
+    for member, dependencies in (("local-build", ["evok-build"]), ("local-helper", [])):
+        module = member.replace("-", "_")
+        root = workspace / member
+        package = root / "src" / module
+        package.mkdir(parents=True)
+        (root / "pyproject.toml").write_text(
+            f'[project]\nname = "{member}"\nversion = "1.0"\n'
+            f"dependencies = {json.dumps(dependencies)}\n"
+            '[build-system]\nrequires = ["evok-build"]\nbuild-backend = "evok_build.backend"\n'
+        )
+        (package / "__init__.py").touch()
+    (workspace / "local-build/src/local_build/__init__.py").write_text(
+        """\
+import importlib.util
+from pathlib import Path
+from evok_build import backend
+
+def get_requires_for_build_wheel(config_settings=None):
+    assert importlib.util.find_spec("local_helper") is None
+    return ["local-helper"]
+
+def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
+    import local_helper
+    assert Path(local_helper.__file__).is_relative_to(Path(__file__).parents[1])
+    return backend.build_wheel(wheel_directory, config_settings, metadata_directory)
+
+build_sdist = backend.build_sdist
+"""
+    )
+    manifest = workspace / "pyproject.toml"
+    manifest.write_text(
+        '[tool.evok.workspace]\npackage = false\n'
+        'members = ["backend", "consumer", "local-build", "local-helper"]\n'
+        '[tool.evok.sources]\n'
+        "evok-build = { workspace = true }\n"
+        "local-build = { workspace = true }\n"
+        "local-helper = { workspace = true }\n"
+    )
+    wheel_index.add("local-build", "9.0")
+    receipt = tmp_path / "receipt.json"
+    command = [
+        "build", str(consumer), "--backend", "declared", "--receipt", str(receipt),
+        "--index-url", wheel_index.url,
+    ]
+    assert main(command) == 0
+    assert not wheel_index.requests
+    wheel, sdist = json.loads(receipt.read_text())["artifacts"]
+    assert [p["path"] for p in wheel["workspace_requirements"]] == [
+        "backend", "local-build", "local-helper",
+    ]
+    assert [p["path"] for p in sdist["workspace_requirements"]] == ["backend", "local-build"]
+    local_build = wheel["workspace_requirements"][1]
+    assert local_build["filename"] == "local_build-1.0-py3-none-any.whl"
+    assert local_build["workspace_requirements"][0]["path"] == "backend"
+    assert str(workspace) not in receipt.read_text()
+    manifest.write_text(manifest.read_text().replace(
+        "local-build = { workspace = true }", "local-build = { index = true }"
+    ))
+    assert main(command) == 1
+    assert wheel_index.url + "local-build/" in wheel_index.requests
+
+
+def test_declared_build_detects_workspace_build_cycles(tmp_path, capsys):
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.evok.workspace]\npackage = false\nmembers = ["first", "second"]\n'
+        '[tool.evok.sources]\nfirst = { workspace = true }\nsecond = { workspace = true }\n'
+    )
+    for name, requirement in (("first", "second"), ("second", "first")):
+        root = tmp_path / name
+        root.mkdir()
+        (root / "pyproject.toml").write_text(
+            f'[project]\nname = "{name}"\nversion = "1.0"\n'
+            f'[build-system]\nrequires = ["{requirement}"]\nbuild-backend = "{requirement}"\n'
+        )
+    assert main(["build", str(tmp_path / "first"), "--backend", "declared"]) == 1
+    assert "Workspace build dependency cycle: first -> second -> first" in capsys.readouterr().err
+    assert not (tmp_path / "first/dist").exists()
+
+
 def test_editable_hook_installs_live_source_and_persists_provenance(wheel_index, tmp_path):
     root = tmp_path / "project"
     _project(
