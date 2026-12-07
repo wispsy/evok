@@ -318,10 +318,30 @@ def plan_sync(project: Project | Path | str = ".") -> InstallPlan:
     """Turn a fresh lock into an install plan without contacting a package index."""
     root = environment_root(project)
     with project_mutex(root):
-        transaction = root / ".evok" / _TRANSACTION
-        if transaction.exists() or transaction.is_symlink():
-            raise ValueError("Interrupted installation; run ev sync to recover it")
-        return _read_lock(root).install_plan(root)
+        return _read_sync_plan(root)
+
+
+def _read_sync_plan(root: Path) -> InstallPlan:
+    transaction = root / ".evok" / _TRANSACTION
+    if transaction.exists() or transaction.is_symlink():
+        raise ValueError("Interrupted installation; run ev sync to recover it")
+    return _read_lock(root).install_plan(root)
+
+
+def verify_active_environment(project: Project | Path | str = ".") -> Path:
+    """Return the active environment path after verifying it against the current lock."""
+    store = ProjectEnvironments(environment_root(project))
+    with project_mutex(store.root):
+        plan = _read_sync_plan(store.root)
+        active = store.active()
+        if active is None:
+            raise ValueError("No active Evok environment; run ev sync")
+        environment = store._read(active)
+        if environment is None or environment.identity != plan.identity:
+            raise ValueError("Active environment does not match evok.lock; run ev sync")
+        if not verify(active, environment.integrity, require_layout=True):
+            raise ValueError("Active environment has damaged files or an old receipt; run ev sync")
+        return active
 
 
 def _read_lock(root: Path) -> Lockfile:

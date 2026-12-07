@@ -5,6 +5,11 @@ to execute a project tool through an existing lock and receive a
 `subprocess.CompletedProcess`. The function uses the caller's working directory
 and retains the verified environment for the lifetime of the subprocess.
 
+`evok.lockfile.verify_active_environment(project=".")` checks the current
+lock and returns the verified environment path. It raises `ValueError` when
+the active environment is missing, stale, or damaged. Use `ev sync` to repair
+an environment with a current lock.
+
 Evok exposes a first-class, importable Python library API for programmatic dependency resolution, cache management, and in-process ephemeral environment orchestration.
 
 ---

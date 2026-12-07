@@ -426,11 +426,14 @@ def cmd_lock(args: argparse.Namespace) -> int:
 def cmd_environment(args: argparse.Namespace) -> int:
     import json
 
-    from evok.lockfile import environment_root
+    from evok.lockfile import environment_root, verify_active_environment
     from evok.project_env import ProjectEnvironments
     from evok.project_files import project_mutex
 
     try:
+        if args.action == "verify":
+            print(f"Verified {verify_active_environment(args.project)}")
+            return 0
         store = ProjectEnvironments(environment_root(args.project))
         if args.action == "gc":
             paths = store.collect(older_than_days=args.older_than_days, apply=args.apply)
@@ -656,6 +659,7 @@ def main(argv: list[str] | None = None) -> int:
     for name, help_text in (
         ("list", "List completed environments"),
         ("inspect", "Show one completed environment"),
+        ("verify", "Verify the active environment against evok.lock"),
         ("activate", "Switch the active environment"),
         ("rollback", "Switch to the previously active environment"),
         ("gc", "Preview or remove old inactive environments"),

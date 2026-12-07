@@ -163,8 +163,9 @@ from their checked-in backend through PEP 517 `backend-path`.
   checks in a separate development group. Test migration requires matching
   individual case outcomes on the supported Python matrix. Lint and coverage
   migration require independent differential qualification.
-- Define explicit workspace source precedence and strengthen verification for
-  unexpected executable and import-affecting files.
+- [ENV-03](https://github.com/wispsy/evok/issues/79) verifies active environments
+  against a current lock and detects unrecorded files, permissions, and symlinks.
+- Define explicit workspace source precedence.
 - Define a backend execution protocol for declared PEP 517 and PEP 660
   backends, including build requirements and isolation. Retain the checked-in
   bootstrap for Evok's own build.
