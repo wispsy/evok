@@ -92,6 +92,24 @@ build-backend = "evok_build.backend"
 
 ### `ev build [directory]`
 
+Use `ev build --backend declared` to run the declared PEP 517 backend for a
+single project. Evok resolves `build-system.requires` and hook-provided
+requirements in separate disposable environments for the wheel and sdist.
+Use `--index-url` for the build dependency index and repeat
+`--config-setting KEY=VALUE` to provide backend settings.
+
+```sh
+ev build --backend declared --receipt build-receipt.json
+```
+
+The receipt records the backend, interpreter and platform, project manifest
+digest, selected build wheel digests, artifact digests, and verification.
+Config keys are recorded without their values. Declared builds always
+execute the backend. Build dependency isolation permits trusted backend code
+to read and write its working directory and run subprocesses. General
+workspace build dependencies, declared editable installation, and cache
+reuse remain separate capabilities.
+
 Build standard PEP 427 pure-Python wheels (`.whl`), PEP 625 source distributions (`.tar.gz`), and standalone `.pyz` executables.
 
 ```bash

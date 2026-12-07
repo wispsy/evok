@@ -148,12 +148,14 @@ class PyPIProvider:
         *,
         context: TargetContext | None = None,
         locked_wheels: tuple[WheelFile, ...] | None = None,
+        allow_new_wheels: bool = False,
     ) -> None:
         self.client = PyPISimpleClient(index_url)
         self.context = context or TargetContext(ResolutionTarget.current())
         self.host = self.context.target.tags
         self._packages: dict[str, list[Candidate]] = {}
         self._direct: dict[tuple[str, str], Candidate] = {}
+        self._allow_new_wheels = allow_new_wheels
 
         self._locked: dict[str, WheelFile] | None = None
         if locked_wheels is not None:
@@ -170,7 +172,7 @@ class PyPIProvider:
     def get_candidates(self, package_name: str) -> list[Candidate]:
         name = canonical_name(package_name)
         if name not in self._packages:
-            if self._locked is None:
+            if self._locked is None or (self._allow_new_wheels and name not in self._locked):
                 self._packages[name] = self._fetch_candidates(name)
             else:
                 candidate = self._locked_candidate(name, self._locked.get(name))
@@ -218,7 +220,7 @@ class PyPIProvider:
                     f"Direct wheel is incompatible with the name or target for {name}"
                 )
             wheel = WheelFile(filename, url, digest[1].lower(), direct=True)
-            if self._locked is not None:
+            if self._locked is not None and (name in self._locked or not self._allow_new_wheels):
                 locked = self._locked.get(name)
                 if locked is None or replace(locked, metadata_sha256=None) != wheel:
                     raise CandidateUnavailable(

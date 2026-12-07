@@ -71,6 +71,11 @@ def cmd_build(args: argparse.Namespace) -> int:
 
     project_dir = Path(args.path or ".").resolve()
     dist_dir = Path(args.dist or (project_dir / "dist")).resolve()
+    if args.backend == "declared":
+        return cmd_build_declared(args, project_dir, dist_dir)
+    if args.config_setting or args.receipt:
+        print("Error: --config-setting and --receipt require --backend declared", file=sys.stderr)
+        return 1
     if args.workspace or args.package:
         return cmd_build_workspace(args, project_dir)
     if args.target == "macos-app":
@@ -114,6 +119,43 @@ def cmd_build(args: argparse.Namespace) -> int:
             build_zipapp(src_dir, zipapp_path)
             print(f"Built standalone zipapp: {zipapp_path.name} -> {zipapp_path}")
 
+    return 0
+
+
+def cmd_build_declared(args: argparse.Namespace, directory: Path, dist: Path) -> int:
+    import subprocess
+    import zipfile
+
+    from evok.declared_build import build_declared
+    from evok.project_files import replace_project_file
+    from evok.resolver import ResolutionError
+
+    try:
+        if args.workspace or args.package or args.dry_run or args.target or args.zipapp:
+            raise ValueError("Declared builds produce a single project's wheel and sdist")
+        settings = {}
+        for setting in args.config_setting:
+            key, separator, value = setting.partition("=")
+            if not key or not separator:
+                raise ValueError("Expected --config-setting KEY=VALUE")
+            previous = settings.get(key)
+            if isinstance(previous, list):
+                previous.append(value)
+            else:
+                settings[key] = value if previous is None else [previous, value]
+        if args.receipt and args.receipt.suffix != ".json":
+            raise ValueError("Build receipt filename must end with .json")
+        receipt = build_declared(
+            directory, dist, index_url=args.index_url, config_settings=settings or None
+        )
+        if args.receipt:
+            replace_project_file(args.receipt, receipt.to_json().encode())
+        for artifact in receipt.artifacts:
+            print(f"Built {artifact.target}: {artifact.path}")
+    except (OSError, ValueError, TypeError, ResolutionError, subprocess.SubprocessError,
+            zipfile.BadZipFile) as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return 1
     return 0
 
 
@@ -568,6 +610,10 @@ def main(argv: list[str] | None = None) -> int:
     p_build = subparsers.add_parser("build", help="Build wheel and sdist")
     p_build.add_argument("path", nargs="?", default=".", help="Project directory")
     p_build.add_argument("--dist", help="Output directory")
+    p_build.add_argument("--backend", choices=("native", "declared"), default="native")
+    p_build.add_argument("--config-setting", action="append", default=[], metavar="KEY=VALUE")
+    p_build.add_argument("--index-url", default="https://pypi.org/simple/")
+    p_build.add_argument("--receipt", type=Path, help="Write a verified declared build receipt")
     p_build.add_argument("--target", choices=("macos-app",), help="Build an application target")
     p_build.add_argument("--dry-run", action="store_true", help="Show the planned build files")
     p_build.add_argument("--workspace", action="store_true", help="Build all workspace projects")

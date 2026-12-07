@@ -188,8 +188,8 @@ from their checked-in backend through PEP 517 `backend-path`.
 | --- | --- | --- |
 | Source identity | Regression-tested | `tests/test_workspace.py` covers transitive ambiguity, index and workspace selection, direct wheels, and offline replay after relocation. Isolated build requirements still need joint qualification. |
 | Verified project execution | Adopted | `tests/test_run.py` and `tests/test_install.py`. Peaches' development workflow uses the locked command and repair path. |
-| Isolated declared backends | Not implemented | [BUILD-01](https://github.com/wispsy/evok/issues/84) tracks wheel, sdist, editable and external backend qualification. |
-| Build receipts and cache | Not implemented | Qualify source and backend input identity, integrity checks and invalidation before enabling reuse. |
+| Isolated declared backends | Independently qualified for wheel and sdist | `tests/test_declared_build.py` qualifies requirement and metadata hooks, dependency isolation and failed builds. Pretty Notebook `5dc06a3` produced independently installable `prettynb` and `prettynb-web` distributions using setuptools. [BUILD-01](https://github.com/wispsy/evok/issues/84) remains open for editable integration and workspace build requirements. |
+| Build receipts and cache | Receipt regression-tested | Declared build receipts include backend, build dependencies and verified artifact digests. Reuse remains disabled pending whole-source identity and invalidation qualification. |
 | Published compatibility | Blocked | Starting main `eb93286` builds Evok 0.6.0 and Evok Build 0.1.1. GitHub and PyPI carry Evok 0.4.0 and Evok Build 0.1.0. Requalify the paired release candidates before publication. |
 
 ## Evok 0.8 runtime and interpreter management
