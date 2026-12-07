@@ -27,9 +27,13 @@ members = ["packages/*"]
 local-library = { workspace = true }
 ```
 
-Workspace members automatically supply matching dependencies. A
-`tool.evok.sources` entry explicitly requires a named member to exist in the
-workspace. Evok validates source declarations before consulting the index.
+Workspace membership makes a project available to workspace builds. The
+root project is installed editably. Explicit source policy also installs
+members selected with `{ workspace = true }`. Use `{ index = true }` to resolve
+a matching distribution from the configured index. A requirement matching
+an unclaimed workspace name needs one of these declarations or its own
+hash-pinned direct wheel reference. Evok reports a missing or conflicting
+claim without falling back to the index.
 
 Members need distinct distribution names, static versions, and their own
 `pyproject.toml` files. Local edges use ordinary package requirements such as
@@ -40,11 +44,20 @@ requirements.
 ### Install and run within a workspace
 
 `ev lock`, `ev install`, `ev sync`, and `ev env` share the workspace root's
-`evok.lock` and `.evok/venv`. All members and the root project are installed
-editably. Same-name requirements use the local version, which must satisfy
-every active constraint. Other wheels come from the configured package index.
+`evok.lock` and `.evok/venv`. Source claims apply across the shared
+environment, including transitive dependencies. A workspace claim resolves
+only the selected editable and cannot also use a direct wheel. An index
+claim resolves only from the configured index. Locks record normalized names,
+relative editable paths and fingerprints, and the URL and digest of each wheel.
 Selected dependency groups come from the workspace root, including when run
 from a member.
+
+For a workspace previously relying on automatic local selection, declare
+each local distribution explicitly and regenerate the lock. Use
+`source-policy = "implicit"` under `[tool.evok.workspace]` to preserve automatic
+selection during migration. Explicit index claims override that compatibility
+mode. Distribution names and import names can differ. Source claims select a
+distribution. Installed module paths follow the wheel or editable artifact.
 
 ```sh
 ev lock --group dev

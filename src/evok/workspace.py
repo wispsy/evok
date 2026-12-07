@@ -37,29 +37,29 @@ def _workspace_table(project: Project) -> Mapping | None:
     return table
 
 
-def check_workspace_sources(project: Project, projects: Mapping[str, Project]) -> None:
-    """Validate local source declarations before resolving dependencies."""
+def declared_sources(project: Project, projects: Mapping[str, Project]) -> dict[str, str]:
+    """Read and validate source claims in a project."""
     sources = _settings(project).get("sources", {})
     if not isinstance(sources, Mapping):
         raise TypeError("[tool.evok.sources] must be a table")
-    names = set()
+    claims = {}
     for name, source in sources.items():
         normalized = canonical_name(name)
-        if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", normalized) or normalized in names:
+        if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", normalized) or normalized in claims:
             raise ValueError(f"Invalid or duplicate source name: {name!r}")
-        if (
-            not isinstance(source, Mapping)
-            or set(source) != {"workspace"}
-            or source["workspace"] is not True
-        ):
-            raise ValueError(f"Source {name!r} must declare workspace = true")
-        if normalized not in projects:
+        if not isinstance(source, Mapping) or len(source) != 1:
+            raise ValueError(f"Source {name!r} must declare workspace = true or index = true")
+        kind, enabled = next(iter(source.items()))
+        if kind not in {"workspace", "index"} or enabled is not True:
+            raise ValueError(f"Source {name!r} must declare workspace = true or index = true")
+        if kind == "workspace" and normalized not in projects:
             raise ValueError(f"Source {name!r} names a package outside this Evok workspace")
-        names.add(normalized)
+        claims[normalized] = kind
+    return claims
 
 
 def _member_projects(root: Project, table: Mapping) -> Mapping[str, Project]:
-    unknown = set(table) - {"members"}
+    unknown = set(table) - {"members", "source-policy"}
     if unknown:
         raise ValueError(f"Unknown workspace settings: {', '.join(sorted(unknown))}")
     patterns = table.get("members", ())
@@ -135,10 +135,22 @@ class Workspace:
 
     root_project: Project
     projects: Mapping[str, Project]
+    sources: Mapping[str, str]
+    source_policy: str
 
     @property
     def root(self) -> Path:
         return self.root_project.root
+
+    @property
+    def local_names(self) -> frozenset[str]:
+        return frozenset(
+            name
+            for name, project in self.projects.items()
+            if self.sources.get(name) == "workspace"
+            or project.root == self.root
+            or (self.source_policy == "implicit" and name not in self.sources)
+        )
 
     @classmethod
     def discover(cls, path: Path | str = ".") -> Workspace | None:
@@ -159,11 +171,19 @@ class Workspace:
                     or closest == project.root
                     or any(member.root == closest for member in projects.values())
                 ):
-                    check_workspace_sources(project, projects)
+                    policy = table.get("source-policy", "explicit")
+                    if policy not in ("explicit", "implicit"):
+                        raise ValueError("Workspace source-policy must be 'explicit' or 'implicit'")
+                    sources = declared_sources(project, projects)
                     for member in projects.values():
-                        if member.root != project.root:
-                            check_workspace_sources(member, projects)
-                    return cls(project, projects)
+                        if member.root == project.root:
+                            continue
+                        for name, kind in declared_sources(member, projects).items():
+                            if sources.setdefault(name, kind) != kind:
+                                raise ValueError(f"Conflicting workspace source declarations for {name}")
+                    if project.name and sources.get(canonical_name(project.name)) == "index":
+                        raise ValueError("The workspace root project is always installed editably")
+                    return cls(project, projects, MappingProxyType(sources), policy)
                 return None
         return None
 
@@ -172,6 +192,7 @@ class Workspace:
     ) -> WorkspaceGraph:
         """Compute local edges for active requirements on this interpreter."""
         edges = {}
+        local = self.local_names
         for name, project in self.projects.items():
             declarations = project_requirements(project)
             if include_build:
@@ -179,11 +200,13 @@ class Workspace:
             dependencies = set()
             for declaration in declarations:
                 dependency = dependency_name(declaration)
-                if dependency not in self.projects:
+                if dependency not in local:
                     continue
                 requirement = Requirement.for_current_environment(declaration, applies=applies)
                 if requirement is None:
                     continue
+                if requirement.url is not None:
+                    raise ValueError(f"{name} declares a direct wheel for workspace package {dependency}")
                 version = self.projects[dependency].version
                 assert version is not None
                 if not requirement.specifier.contains(BitPackedVersion(version)):
