@@ -1,0 +1,147 @@
+import hashlib
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+from evok_build import backend
+
+from evok.cli import main
+
+
+def _project(root, build_hook, *, requires="[]"):
+    hooks = root / "backend"
+    hooks.mkdir(parents=True)
+    shutil.copytree(Path(backend.__file__).parent, hooks / "evok_build")
+    (hooks / "fixture_backend.py").write_text(build_hook, encoding="utf-8")
+    (root / "pyproject.toml").write_text(
+        '[project]\nname = "example"\nversion = "1.0"\n'
+        f"[build-system]\nrequires = {requires}\n"
+        'build-backend = "fixture_backend"\nbackend-path = ["backend"]\n'
+        '[tool.evok-build]\nsource-include = ["backend/**"]\n',
+        encoding="utf-8",
+    )
+    package = root / "src/example"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("VALUE = 1\n", encoding="utf-8")
+
+
+def test_declared_build_extends_isolated_requirements_and_validates_metadata(
+    wheel_index, tmp_path, monkeypatch
+):
+    wheel_index.add("build-bootstrap", "1.0")
+    wheel_index.add("build-addon", "1.0")
+    ambient = tmp_path / "ambient"
+    ambient.mkdir()
+    (ambient / "unlisted.py").touch()
+    monkeypatch.setenv("PYTHONPATH", str(ambient))
+    project = tmp_path / "project"
+    _project(
+        project,
+        """
+import importlib.util
+import subprocess
+from evok_build.backend import build_wheel as native_wheel, build_sdist as native_sdist
+from evok_build.backend import prepare_metadata_for_build_wheel
+
+assert importlib.util.find_spec("unlisted") is None
+assert importlib.util.find_spec("build_bootstrap") is not None
+
+def get_requires_for_build_wheel(config_settings=None):
+    assert config_settings == {"mode": ["first", "second"]}
+    assert importlib.util.find_spec("build_addon") is None
+    return ["build-addon"]
+
+def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
+    assert metadata_directory is not None
+    subprocess.run(["python", "-c", "import build_addon"], check=True)
+    return native_wheel(wheel_directory, config_settings, metadata_directory)
+
+def build_sdist(sdist_directory, config_settings=None):
+    assert importlib.util.find_spec("build_addon") is None
+    return native_sdist(sdist_directory, config_settings)
+""",
+        requires='["build-bootstrap"]',
+    )
+    receipt = tmp_path / "receipt.json"
+    assert (
+        main(
+            [
+                "build",
+                str(project),
+                "--backend",
+                "declared",
+                "--index-url",
+                wheel_index.url,
+                "--config-setting",
+                "mode=first",
+                "--config-setting",
+                "mode=second",
+                "--receipt",
+                str(receipt),
+            ]
+        )
+        == 0
+    )
+    data = json.loads(receipt.read_text())
+    assert data["backend"] == "fixture_backend"
+    assert data["cache"] == "disabled"
+    assert data["config_keys"] == ["mode"]
+    wheel, sdist = data["artifacts"]
+    assert wheel["metadata_prepared"] is True
+    assert [name for name, _ in wheel["requirements"]] == [
+        "build_addon-1.0-py3-none-any.whl",
+        "build_bootstrap-1.0-py3-none-any.whl",
+    ]
+    assert [name for name, _ in sdist["requirements"]] == ["build_bootstrap-1.0-py3-none-any.whl"]
+    for artifact in data["artifacts"]:
+        with (project / "dist" / artifact["filename"]).open("rb") as file:
+            assert hashlib.file_digest(file, "sha256").hexdigest() == artifact["sha256"]
+    assert str(tmp_path) not in receipt.read_text()
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        ("raise RuntimeError('failed first')", "build_sdist exited with status 1"),
+        ("return '../outside.tar.gz'", "output basename"),
+        (
+            (
+                "from pathlib import Path\n"
+                "    Path(sdist_directory, 'example-1.0.tar.gz').write_text('invalid')\n"
+                "    return 'example-1.0.tar.gz'"
+            ),
+            "Invalid sdist",
+        ),
+    ],
+)
+def test_failed_declared_sdist_preserves_existing_artifacts(tmp_path, capfd, body, message):
+    _project(
+        tmp_path,
+        (
+            "from evok_build.backend import build_wheel\n"
+            "def build_sdist(sdist_directory, config_settings=None):\n"
+            f"    {body}\n"
+        ),
+    )
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    existing = dist / "example-1.0-py3-none-any.whl"
+    existing.write_bytes(b"previous build")
+    assert main(["build", str(tmp_path), "--backend", "declared"]) == 1
+    assert message in capfd.readouterr().err
+    assert list(dist.iterdir()) == [existing]
+    assert existing.read_bytes() == b"previous build"
+
+
+def test_declared_backend_path_must_stay_within_project(tmp_path, capsys):
+    project = tmp_path / "project"
+    _project(project, "")
+    (project / "escape").symlink_to(tmp_path, target_is_directory=True)
+    config = project / "pyproject.toml"
+    config.write_text(
+        config.read_text().replace('backend-path = ["backend"]', 'backend-path = ["escape"]')
+    )
+    assert main(["build", str(project), "--backend", "declared"]) == 1
+    assert "backend-path must name directories within the project" in capsys.readouterr().err
+    assert not (project / "dist").exists()

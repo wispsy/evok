@@ -65,6 +65,7 @@ class InstallInputs:
     locals: tuple[tuple[EditableProject, Project], ...] = ()
     index_only: frozenset[str] = frozenset()
     unclaimed_members: frozenset[str] = frozenset()
+    unavailable_workspace: frozenset[str] = frozenset()
 
     @property
     def editables(self) -> tuple[EditableProject, ...]:
@@ -117,6 +118,8 @@ class _LocalProvider:
     def get_candidates(self, package_name: str) -> list[Candidate]:
         if package_name in self.names:
             return self.local.get_candidates(package_name)
+        if package_name in self.inputs.unavailable_workspace:
+            raise CandidateUnavailable(f"Workspace source for {package_name} is unavailable for isolated builds")
         if package_name in self.inputs.unclaimed_members:
             raise CandidateUnavailable(
                 f"Declare workspace = true or index = true for matching member {package_name}"
@@ -124,7 +127,7 @@ class _LocalProvider:
         return self.index.get_candidates(package_name)
 
     def get_direct_candidate(self, name: str, reference: str) -> Candidate:
-        if name in self.names:
+        if name in self.names or name in self.inputs.unavailable_workspace:
             raise CandidateUnavailable(f"A direct wheel conflicts with workspace member {name}")
         if name in self.inputs.index_only:
             raise CandidateUnavailable(f"A direct wheel conflicts with the index source for {name}")
@@ -187,8 +190,12 @@ def _resolve_install(
     index_url: str,
     context: TargetContext,
     locked_wheels: tuple[WheelFile, ...] | None = None,
+    *,
+    allow_new_wheels: bool = False,
 ) -> InstallPlan:
-    provider = PyPIProvider(index_url, context=context, locked_wheels=locked_wheels)
+    provider = PyPIProvider(
+        index_url, context=context, locked_wheels=locked_wheels, allow_new_wheels=allow_new_wheels
+    )
     graph = Resolver(_LocalProvider(provider, inputs), applies=context.applies).resolve(
         list(inputs.requirements)
     )
