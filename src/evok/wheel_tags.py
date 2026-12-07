@@ -13,7 +13,7 @@ from dataclasses import dataclass
 
 _WHEEL_FILENAME = re.compile(
     r"(?P<distribution>[A-Za-z0-9_.]+)-(?P<version>[A-Za-z0-9_.!+]+)"
-    r"(?:-(?P<build>[0-9][A-Za-z0-9_]*))?"
+    r"(?:-(?P<build>[0-9][A-Za-z0-9_.]*))?"
     r"-(?P<python>[a-z0-9_.]+)-(?P<abi>[a-z0-9_.]+)-(?P<platform>[a-z0-9_.]+)\.whl"
 )
 _TAG_PART = re.compile(r"[a-z0-9_]+(?:\.[a-z0-9_]+)*")

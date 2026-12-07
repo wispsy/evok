@@ -198,7 +198,12 @@ def _destinations(files, record):
 
 
 def plan_wheel_install(
-    environment: Path | str, filename: str, content: bytes, *, origin: str | None = None
+    environment: Path | str,
+    filename: str,
+    content: bytes,
+    *,
+    origin: str | None = None,
+    editable_root: Path | None = None,
 ) -> WheelInstallPlan:
     """Verify a wheel and describe each file placement before changing the environment."""
     name = WheelName.parse(filename)
@@ -207,6 +212,8 @@ def plan_wheel_install(
         raise ValueError(f"Wheel is incompatible with this interpreter: {filename}")
     if origin is not None:
         _validate_index_url(origin)
+        if editable_root is not None:
+            raise ValueError("A wheel cannot have both archive and editable origins")
     digest = hashlib.sha256(content).hexdigest()
     root = Path(environment).resolve()
     schemes = _schemes(root, name)
@@ -271,11 +278,17 @@ def plan_wheel_install(
             files.append(WheelInstallFile(target, path, executable, generated))
         files.extend(_entry_scripts(archive, dist_info, schemes, launcher))
         files.append(WheelInstallFile(library / dist_info / "INSTALLER", None, generated=b"evok\n"))
+        provenance = None
         if origin is not None:
-            provenance = json.dumps({"url": origin, "archive_info": {"hashes": {"sha256": digest}}})
+            provenance = {"url": origin, "archive_info": {"hashes": {"sha256": digest}}}
+        elif editable_root is not None:
+            provenance = {"url": editable_root.resolve().as_uri(), "dir_info": {"editable": True}}
+        if provenance is not None:
             files.append(
                 WheelInstallFile(
-                    library / dist_info / "direct_url.json", None, generated=provenance.encode()
+                    library / dist_info / "direct_url.json",
+                    None,
+                    generated=json.dumps(provenance).encode(),
                 )
             )
     record = library / original_record

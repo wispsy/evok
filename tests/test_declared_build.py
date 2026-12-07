@@ -1,12 +1,17 @@
 import hashlib
 import json
 import shutil
+import subprocess
 from pathlib import Path
+from venv import EnvBuilder
 
 import pytest
 from evok_build import backend
 
 from evok.cli import main
+from evok.declared_build import BuildError, install_declared_editable
+from evok.resolver import ResolutionError
+from evok.wheel_install import execute_wheel_install, plan_wheel_install
 
 
 def _project(root, build_hook, *, requires="[]"):
@@ -145,3 +150,38 @@ def test_declared_backend_path_must_stay_within_project(tmp_path, capsys):
     assert main(["build", str(project), "--backend", "declared"]) == 1
     assert "backend-path must name directories within the project" in capsys.readouterr().err
     assert not (project / "dist").exists()
+
+
+def test_editable_hook_installs_live_source_and_persists_provenance(wheel_index, tmp_path):
+    root = tmp_path / "project"
+    _project(
+        root, "from evok_build.backend import build_editable, prepare_metadata_for_build_editable\n"
+    )
+    manifest = root / "pyproject.toml"
+    manifest.write_text(
+        manifest.read_text().replace(
+            'version = "1.0"', 'version = "1.0"\ndependencies = ["runtime-example>=1"]'
+        )
+    )
+    environment = tmp_path / "environment"
+    EnvBuilder(symlinks=True).create(environment)
+    with pytest.raises(ResolutionError, match="runtime-example"):
+        install_declared_editable(root, environment, index_url=wheel_index.url)
+    artifact = wheel_index.add("runtime-example", "1.0")
+    content = wheel_index.responses[artifact]
+    dependency = plan_wheel_install(environment, artifact.split("/")[-1], content)
+    execute_wheel_install(dependency, content)
+    plan = install_declared_editable(root, environment, index_url=wheel_index.url)
+    provenance = environment / plan.record.with_name("direct_url.json")
+    assert json.loads(provenance.read_text()) == {
+        "url": root.as_uri(),
+        "dir_info": {"editable": True},
+    }
+    python = environment / "bin" / "python"
+    command = [str(python), "-I", "-c", "from example import VALUE; print(VALUE)"]
+    assert subprocess.check_output(command, cwd=tmp_path).strip() == b"1"
+    (root / "src/example/__init__.py").write_text("VALUE = 40\n", encoding="utf-8")
+    assert subprocess.check_output(command, cwd=tmp_path).strip() == b"40"
+    assert not list(root.glob("dist/*"))
+    with pytest.raises(BuildError, match="already present"):
+        install_declared_editable(root, environment, index_url=wheel_index.url)

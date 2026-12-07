@@ -10,6 +10,14 @@ lock and returns the verified environment path. It raises `ValueError` when
 the active environment is missing, stale, or damaged. Use `ev sync` to repair
 an environment with a current lock.
 
+`evok.declared_build.install_declared_editable(project, environment)` runs
+the backend's PEP 660 hooks and installs the verified editable wheel in a
+prepared virtual environment for the invoking interpreter. It checks the
+editable runtime requirements against the installed dependency graph,
+records the source in `direct_url.json`, and discards the intermediate wheel.
+This API is for separately prepared environments. Managed workspace locks
+use the native editable installer.
+
 Evok exposes a first-class, importable Python library API for programmatic dependency resolution, cache management, and in-process ephemeral environment orchestration.
 
 ---
