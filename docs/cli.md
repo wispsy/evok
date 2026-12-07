@@ -112,6 +112,14 @@ to read and write its working directory and run subprocesses. General
 workspace build dependencies, declared editable installation, and cache
 reuse remain separate capabilities.
 
+Use `ev build --cache --receipt build-receipt.json` to reuse verified native
+wheel and sdist output. The cache keys account for the build target, Python
+and compression implementation, Evok Build code, project metadata, and the
+contents and executable modes of the selected files. Evok checks the saved
+artifact digest before reuse and rebuilds on a mismatch. In-tree build
+requirements included by the native plan participate through their file
+contents. Declared backends and editable wheels have separate lifecycles.
+
 Build standard PEP 427 pure-Python wheels (`.whl`), PEP 625 source distributions (`.tar.gz`), and standalone `.pyz` executables.
 
 ```bash

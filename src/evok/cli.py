@@ -73,8 +73,10 @@ def cmd_build(args: argparse.Namespace) -> int:
     dist_dir = Path(args.dist or (project_dir / "dist")).resolve()
     if args.backend == "declared":
         return cmd_build_declared(args, project_dir, dist_dir)
+    if args.cache:
+        return cmd_build_cached(args, project_dir, dist_dir)
     if args.config_setting or args.receipt:
-        print("Error: --config-setting and --receipt require --backend declared", file=sys.stderr)
+        print("Error: --config-setting requires --backend declared and --receipt requires a receipt-producing build", file=sys.stderr)
         return 1
     if args.workspace or args.package:
         return cmd_build_workspace(args, project_dir)
@@ -131,7 +133,7 @@ def cmd_build_declared(args: argparse.Namespace, directory: Path, dist: Path) ->
     from evok.resolver import ResolutionError
 
     try:
-        if args.workspace or args.package or args.dry_run or args.target or args.zipapp:
+        if args.workspace or args.package or args.dry_run or args.target or args.zipapp or args.cache:
             raise ValueError("Declared builds produce a single project's wheel and sdist")
         settings = {}
         for setting in args.config_setting:
@@ -154,6 +156,29 @@ def cmd_build_declared(args: argparse.Namespace, directory: Path, dist: Path) ->
             print(f"Built {artifact.target}: {artifact.path}")
     except (OSError, ValueError, TypeError, ResolutionError, subprocess.SubprocessError,
             zipfile.BadZipFile) as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def cmd_build_cached(args: argparse.Namespace, directory: Path, dist: Path) -> int:
+    import tarfile
+    import zipfile
+
+    from evok.build_cache import build_native_cached
+    from evok.project_files import replace_project_file
+
+    try:
+        if args.workspace or args.package or args.dry_run or args.target or args.zipapp or args.config_setting:
+            raise ValueError("Native cache supports single-project wheel and sdist builds")
+        if args.receipt and args.receipt.suffix != ".json":
+            raise ValueError("Build receipt filename must end with .json")
+        receipt = build_native_cached(directory, dist)
+        if args.receipt:
+            replace_project_file(args.receipt, receipt.to_json().encode())
+        for artifact in receipt.artifacts:
+            print(f"Built {artifact.target}: {artifact.path} (cache {artifact.cache})")
+    except (OSError, TypeError, ValueError, KeyError, tarfile.TarError, zipfile.BadZipFile) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1
     return 0
@@ -611,6 +636,7 @@ def main(argv: list[str] | None = None) -> int:
     p_build.add_argument("path", nargs="?", default=".", help="Project directory")
     p_build.add_argument("--dist", help="Output directory")
     p_build.add_argument("--backend", choices=("native", "declared"), default="native")
+    p_build.add_argument("--cache", action="store_true", help="Reuse verified native build artifacts")
     p_build.add_argument("--config-setting", action="append", default=[], metavar="KEY=VALUE")
     p_build.add_argument("--index-url", default="https://pypi.org/simple/")
     p_build.add_argument("--receipt", type=Path, help="Write a verified declared build receipt")
