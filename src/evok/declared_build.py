@@ -40,6 +40,8 @@ class DeclaredArtifact:
     sha256: str
     requirements: tuple[tuple[str, str], ...]
     metadata_prepared: bool
+    input_sha256: str | None = None
+    cache: str = "disabled"
 
 
 @dataclass(frozen=True)
@@ -57,9 +59,10 @@ class BuildReceipt:
         data = asdict(self)
         for item in data["artifacts"]:
             item["filename"] = item.pop("path").name
+        cache = "enabled" if any(item.cache != "disabled" for item in self.artifacts) else "disabled"
         return (
             json.dumps(
-                {"schema": 1, "cache": "disabled", "outcome": "verified", **data},
+                {"schema": 1, "cache": cache, "outcome": "verified", **data},
                 indent=2,
                 sort_keys=True,
             )
