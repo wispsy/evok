@@ -3,15 +3,16 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 from contextlib import ExitStack, contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from evok.dependency_groups import group_requirements, normalize_groups
 from evok.environment_integrity import verify
-from evok.index import WheelFile
+from evok.index import LocalWheelFile, LocalWheelSource, WheelFile
 from evok.install import EditableProject, InstallInputs, InstallPlan, _provision, _resolve_install
 from evok.markers import marker_environment
 from evok.metadata import PyPISimpleClient, _validate_index_url
@@ -26,6 +27,17 @@ from evok.workspace import Workspace
 LOCK_NAME = "evok.lock"
 _TRANSACTION = ".evok-install-transaction.json"
 _DIGEST = re.compile(r"[0-9a-f]{64}")
+
+
+def _wheel_record(wheel: WheelFile) -> dict:
+    if isinstance(wheel, LocalWheelFile):
+        return {
+            "filename": wheel.filename,
+            "path": wheel.source.path,
+            "sha256": wheel.sha256,
+            "metadata_sha256": wheel.metadata_sha256,
+        }
+    return {key: value for key, value in asdict(wheel).items() if key != "direct" or value}
 
 
 @dataclass(frozen=True)
@@ -43,6 +55,10 @@ class Lockfile:
     def to_json(self) -> str:
         portable = isinstance(self.target, LockedTarget)
         version = 3 if portable else 2 if self.editables or self.groups else 1
+        if any(isinstance(wheel, LocalWheelFile) for wheel in self.wheels):
+            if not portable:
+                raise ValueError("Local wheels require a portable lock target")
+            version = 4
         return (
             json.dumps(
                 {
@@ -54,14 +70,7 @@ class Lockfile:
                     },
                     "target": asdict(self.target) if portable else dict(self.target),
                     "index": self.index_url,
-                    "wheels": [
-                        {
-                            key: value
-                            for key, value in asdict(wheel).items()
-                            if key != "direct" or value
-                        }
-                        for wheel in self.wheels
-                    ],
+                    "wheels": [_wheel_record(wheel) for wheel in self.wheels],
                     **(
                         {"editables": [asdict(editable) for editable in self.editables]}
                         if self.editables
@@ -80,7 +89,7 @@ class Lockfile:
         if not isinstance(data, dict) or "version" not in data:
             raise ValueError("Invalid Evok lockfile structure")
         version = data.get("version")
-        if type(version) is not int or version not in (1, 2, 3):
+        if type(version) is not int or version not in (1, 2, 3, 4):
             raise ValueError("Unsupported Evok lockfile version")
         keys = {"version", "project", "target", "index", "wheels"}
         if version >= 2 and "editables" in data:
@@ -117,7 +126,10 @@ class Lockfile:
             fields = {"filename", "url", "sha256", "metadata_sha256"}
             if not isinstance(item, dict):
                 raise TypeError("Invalid wheel record in Evok lockfile")
-            if version >= 3 and item.get("direct") is True:
+            local_path = version >= 4 and "path" in item
+            if local_path:
+                fields = (fields - {"url"}) | {"path"}
+            elif version >= 3 and item.get("direct") is True:
                 fields.add("direct")
             if set(item) != fields:
                 raise ValueError("Invalid wheel record in Evok lockfile")
@@ -125,13 +137,22 @@ class Lockfile:
                 not isinstance(value, str) for field, value in item.items() if field != "direct"
             ):
                 raise ValueError("Wheel records must declare both SHA256 hashes")
-            wheel = WheelFile(**item)
+            if local_path:
+                source = LocalWheelSource(item["path"], item["sha256"])
+                if source.filename != item["filename"] or os.path.normpath(source.path) != source.path:
+                    raise ValueError("Invalid local wheel source in Evok lockfile")
+                wheel = LocalWheelFile(
+                    item["filename"], "", item["sha256"], item["metadata_sha256"],
+                    direct=True, source=source,
+                )
+            else:
+                wheel = WheelFile(**item)
+                _validate_index_url(wheel.url)
             filename = WheelName.parse(wheel.filename)
             if not filename or not (
                 _DIGEST.fullmatch(wheel.sha256) and _DIGEST.fullmatch(wheel.metadata_sha256)
             ):
                 raise ValueError("Invalid wheel filename or SHA256 in Evok lockfile")
-            _validate_index_url(wheel.url)
             distribution = canonical_name(filename.distribution)
             if distribution in distributions:
                 raise ValueError(f"Duplicate wheel for {distribution} in Evok lockfile")
@@ -177,7 +198,7 @@ class Lockfile:
         self._check_project(project)
         self._check_host()
 
-    def _check_project(self, project: Project) -> None:
+    def _check_project(self, project: Project) -> InstallInputs:
         context = TargetContext(
             self.target.target
             if isinstance(self.target, LockedTarget)
@@ -196,8 +217,10 @@ class Lockfile:
                 raise ValueError(f"Invalid locked wheel: {wheel.filename}")
             name = canonical_name(filename.distribution)
             forbidden = inputs.index_only if wheel.direct else inputs.unclaimed_members
-            if name in forbidden:
+            local_source = wheel.source if isinstance(wheel, LocalWheelFile) else None
+            if name in forbidden or inputs.path_sources.get(name) != local_source:
                 raise ValueError(f"evok.lock has an incompatible source for {name}; run ev lock")
+        return inputs
 
     def _check_host(self) -> None:
         if isinstance(self.target, LockedTarget):
@@ -229,15 +252,23 @@ class Lockfile:
         root = environment_root(project)
         if not isinstance(project, Project):
             project = Project.load(root)
-        self.check(project)
+        self._check_project(project)
+        self._check_host()
         host = HostTags.current()
+        selected = []
         for wheel in self.wheels:
             filename = WheelName.parse(wheel.filename)
             if filename is None or host.preference(filename.tags) is None:
                 raise ValueError(
                     f"Locked wheel is incompatible with this interpreter: {wheel.filename}"
                 )
-        return InstallPlan(root, self.index_url, Path(sys.executable), self.wheels, self.editables)
+            if isinstance(wheel, LocalWheelFile):
+                name = canonical_name(filename.distribution)
+                path = wheel.source.locate(root, name)
+                wheel = replace(wheel, path=path, url=path.as_uri())
+                wheel.download(PyPISimpleClient(self.index_url))
+            selected.append(wheel)
+        return InstallPlan(root, self.index_url, Path(sys.executable), tuple(selected), self.editables)
 
 
 def _read_target(value, version: int) -> LockedTarget | tuple[tuple[str, str], ...]:

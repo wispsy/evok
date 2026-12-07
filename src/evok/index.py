@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import hashlib
 import io
+import os
 import re
+import stat
+import tomllib
 import zipfile
 from dataclasses import dataclass, replace
 from functools import cached_property
+from pathlib import Path
 from urllib.parse import unquote, urljoin, urlsplit
 
 from evok.artifact_cache import ArtifactCache
@@ -85,6 +89,71 @@ class WheelFile:
         url = urlsplit(self.url)
         metadata_url = url._replace(path=url.path + ".metadata").geturl()
         return _verified_read(client, metadata_url, self.metadata_sha256, _METADATA_LIMIT)
+
+
+@dataclass(frozen=True)
+class LocalWheelSource:
+    """A declared wheel path and digest anchored to the lock's project root."""
+
+    path: str
+    sha256: str
+
+    @property
+    def filename(self) -> str:
+        return Path(self.path).name
+
+    def locate(self, root: Path, name: str) -> Path:
+        mapping = root / ".evok" / "source-map.toml"
+        try:
+            with mapping.open("rb") as stream:
+                overrides = tomllib.load(stream)
+        except FileNotFoundError:
+            overrides = {}
+        override = overrides.get(name)
+        if override is not None and (not isinstance(override, str) or not Path(override).is_absolute()):
+            raise ValueError(f"Source map for {name} must specify an absolute path")
+        declared = Path(self.path)
+        selected = Path(override) if override is not None else root / declared
+        try:
+            resolved = selected.resolve(strict=True)
+        except FileNotFoundError as error:
+            raise ValueError(f"Local wheel for {name} is missing: {selected}; supply a source map") from error
+        if (
+            override is None and not declared.is_absolute() and ".." not in declared.parts
+            and not resolved.is_relative_to(root)
+        ):
+            raise ValueError(f"Local wheel for {name} escapes the project root")
+        return resolved
+
+
+@dataclass(frozen=True, kw_only=True)
+class LocalWheelFile(WheelFile):
+    """The portable source identity and the currently resolved physical wheel path."""
+
+    source: LocalWheelSource
+    path: Path | None = None
+
+    @classmethod
+    def select(cls, source: LocalWheelSource, root: Path, name: str) -> LocalWheelFile:
+        path = source.locate(root, name)
+        return cls(source.filename, path.as_uri(), source.sha256, direct=True, source=source, path=path)
+
+    def download(self, client: PyPISimpleClient) -> bytes:
+        if self.path is None:
+            raise ValueError(f"No local source path resolved for {self.filename}")
+        descriptor = os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(descriptor, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_size > _WHEEL_LIMIT:
+                raise ValueError(f"Expected a bounded regular wheel file: {self.path}")
+            content = stream.read(_WHEEL_LIMIT + 1)
+        if len(content) > _WHEEL_LIMIT or hashlib.sha256(content).hexdigest() != self.sha256:
+            raise ValueError(f"SHA256 mismatch for local wheel {self.filename}")
+        if self.metadata_sha256 is not None:
+            actual = hashlib.sha256(_wheel_metadata(content)).hexdigest()
+            if actual != self.metadata_sha256:
+                raise ValueError(f"Wheel metadata differs from resolution metadata for {self.filename}")
+        return content
 
 
 @dataclass(kw_only=True)
@@ -168,6 +237,13 @@ class PyPIProvider:
                 if name in self._locked:
                     raise ValueError(f"Duplicate locked wheels for {name}")
                 self._locked[name] = wheel
+
+    @property
+    def requires_locked_wheels(self) -> bool:
+        return self._locked is not None and not self._allow_new_wheels
+
+    def locked_wheel(self, name: str) -> WheelFile | None:
+        return self._locked.get(name) if self._locked is not None else None
 
     def get_candidates(self, package_name: str) -> list[Candidate]:
         name = canonical_name(package_name)

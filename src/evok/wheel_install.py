@@ -19,6 +19,7 @@ import zipfile
 from dataclasses import dataclass
 from email.parser import BytesParser
 from pathlib import Path, PurePosixPath
+from urllib.parse import urlsplit
 
 from evok.metadata import _validate_index_url, parse_metadata_bytes
 from evok.pep440 import BitPackedVersion
@@ -211,7 +212,12 @@ def plan_wheel_install(
     if name is None or host.preference(name.tags) is None:
         raise ValueError(f"Wheel is incompatible with this interpreter: {filename}")
     if origin is not None:
-        _validate_index_url(origin)
+        location = urlsplit(origin)
+        if location.scheme == "file":
+            if location.netloc or location.query or location.fragment or not location.path.startswith("/"):
+                raise ValueError("A local wheel origin must be an absolute file URI")
+        else:
+            _validate_index_url(origin)
         if editable_root is not None:
             raise ValueError("A wheel cannot have both archive and editable origins")
     digest = hashlib.sha256(content).hexdigest()

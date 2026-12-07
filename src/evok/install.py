@@ -9,19 +9,21 @@ import sys
 import tempfile
 import venv
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from evok.dependency_groups import group_requirements, project_requirements
 from evok.environment_integrity import snapshot, verify
-from evok.index import PyPIProvider, WheelCandidate, WheelFile
+from evok.index import LocalWheelFile, LocalWheelSource, PyPIProvider, WheelCandidate, WheelFile
 from evok.metadata import PyPISimpleClient
+from evok.pep440 import BitPackedVersion
 from evok.project import Project
 from evok.project_env import ProjectEnvironments
 from evok.project_files import project_mutex
 from evok.resolver import Candidate, CandidateUnavailable, InMemoryProvider, Resolver
 from evok.targets import ResolutionTarget, TargetContext
 from evok.wheel_install import execute_wheel_install, plan_wheel_install
+from evok.wheel_tags import WheelName
 from evok.workspace import Workspace, declared_sources, workspace_builder
 
 
@@ -66,6 +68,8 @@ class InstallInputs:
     index_only: frozenset[str] = frozenset()
     unclaimed_members: frozenset[str] = frozenset()
     unavailable_workspace: frozenset[str] = frozenset()
+    path_sources: Mapping[str, LocalWheelSource] = field(default_factory=dict)
+    source_root: Path | None = None
 
     @property
     def editables(self) -> tuple[EditableProject, ...]:
@@ -81,7 +85,12 @@ class InstallInputs:
                 project = Project.load(project)
             sources = declared_sources(project, {})
             _check_python(project, context)
-            return cls(project, project_requirements(project, groups), index_only=frozenset(sources))
+            return cls(
+                project, project_requirements(project, groups),
+                index_only=frozenset(name for name, kind in sources.items() if kind == "index"),
+                path_sources={name: source for name, source in sources.items()
+                              if isinstance(source, LocalWheelSource)},
+            )
 
         requirements = group_requirements(workspace.root_project, groups)
         if not workspace.root_is_package:
@@ -101,6 +110,8 @@ class InstallInputs:
             tuple(local),
             frozenset(name for name, kind in workspace.sources.items() if kind == "index"),
             frozenset(workspace.projects) - workspace.sources.keys() - local_names,
+            path_sources={name: source for name, source in workspace.sources.items()
+                          if isinstance(source, LocalWheelSource)},
         )
 
 
@@ -119,6 +130,26 @@ class _LocalProvider:
             )
 
     def get_candidates(self, package_name: str) -> list[Candidate]:
+        source = self.inputs.path_sources.get(package_name)
+        if source is not None:
+            wheel_name = WheelName.parse(source.filename)
+            assert wheel_name is not None
+            if self.index.host.preference(wheel_name.tags) is None:
+                raise CandidateUnavailable(f"Local wheel is incompatible with the target: {source.filename}")
+            wheel = LocalWheelFile.select(
+                source, self.inputs.source_root or self.inputs.project.root, package_name
+            )
+            locked = self.index.locked_wheel(package_name)
+            if locked is not None:
+                if not isinstance(locked, LocalWheelFile) or locked.source != source:
+                    raise CandidateUnavailable(f"Local wheel differs from the snapshot for {package_name}")
+                wheel = replace(wheel, metadata_sha256=locked.metadata_sha256)
+            elif self.index.requires_locked_wheels:
+                raise CandidateUnavailable(f"Local wheel is absent from the snapshot for {package_name}")
+            return [WheelCandidate(
+                package_name, BitPackedVersion(wheel_name.version), wheel=wheel,
+                _client=self.index.client, _context=self.index.context,
+            )]
         if package_name in self.names:
             return self.local.get_candidates(package_name)
         if package_name in self.inputs.unavailable_workspace:
@@ -130,6 +161,8 @@ class _LocalProvider:
         return self.index.get_candidates(package_name)
 
     def get_direct_candidate(self, name: str, reference: str) -> Candidate:
+        if name in self.inputs.path_sources:
+            raise CandidateUnavailable(f"A direct wheel conflicts with the local source for {name}")
         if name in self.names or name in self.inputs.unavailable_workspace:
             raise CandidateUnavailable(f"A direct wheel conflicts with workspace member {name}")
         if name in self.inputs.index_only:

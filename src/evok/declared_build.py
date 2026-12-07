@@ -17,7 +17,7 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path, PurePosixPath
 
 from evok.environment_integrity import RECEIPT_NAME
-from evok.index import WheelFile, _wheel_metadata
+from evok.index import LocalWheelSource, WheelFile, _wheel_metadata
 from evok.install import InstallInputs, _resolve_install, execute_install
 from evok.metadata import parse_metadata_bytes
 from evok.pep440 import BitPackedVersion
@@ -163,6 +163,10 @@ def _environment(
             else frozenset()
         ),
         unavailable_workspace=workspace.local_names if workspace else frozenset(),
+        path_sources={
+            name: source for name, source in sources.items() if isinstance(source, LocalWheelSource)
+        },
+        source_root=workspace.root if workspace else project.root,
     )
     context = TargetContext(ResolutionTarget.current())
     plan = _resolve_install(

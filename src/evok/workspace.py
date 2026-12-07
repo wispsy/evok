@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -11,10 +12,12 @@ from types import MappingProxyType
 from evok_build import Builder
 
 from evok.dependency_groups import project_requirements
+from evok.index import LocalWheelSource
 from evok.markers import marker_applies
 from evok.pep440 import BitPackedVersion
 from evok.project import Project
 from evok.resolver import Requirement, canonical_name, dependency_name
+from evok.wheel_tags import WheelName
 
 
 def workspace_builder(project: Project) -> Builder:
@@ -37,7 +40,9 @@ def _workspace_table(project: Project) -> Mapping | None:
     return table
 
 
-def declared_sources(project: Project, projects: Mapping[str, Project]) -> dict[str, str]:
+def declared_sources(
+    project: Project, projects: Mapping[str, Project], *, root: Path | None = None
+) -> dict[str, str | LocalWheelSource]:
     """Read and validate source claims in a project."""
     sources = _settings(project).get("sources", {})
     if not isinstance(sources, Mapping):
@@ -47,8 +52,25 @@ def declared_sources(project: Project, projects: Mapping[str, Project]) -> dict[
         normalized = canonical_name(name)
         if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", normalized) or normalized in claims:
             raise ValueError(f"Invalid or duplicate source name: {name!r}")
+        if isinstance(source, Mapping) and set(source) == {"path", "sha256"}:
+            value, digest = source["path"], source["sha256"]
+            if not isinstance(value, str) or not value or not isinstance(digest, str):
+                raise ValueError(f"Source {name!r} requires a wheel path and SHA256")
+            path = Path(value)
+            wheel = WheelName.parse(path.name)
+            if (
+                wheel is None or canonical_name(wheel.distribution) != normalized
+                or not re.fullmatch(r"[a-fA-F0-9]{64}", digest)
+            ):
+                raise ValueError(f"Source {name!r} requires a matching wheel filename and SHA256")
+            location = (
+                os.path.normpath(path) if path.is_absolute()
+                else os.path.relpath(project.root / path, root or project.root)
+            )
+            claims[normalized] = LocalWheelSource(location, digest.lower())
+            continue
         if not isinstance(source, Mapping) or len(source) != 1:
-            raise ValueError(f"Source {name!r} must declare workspace = true or index = true")
+            raise ValueError(f"Source {name!r} must declare workspace, index, or a wheel path and SHA256")
         kind, enabled = next(iter(source.items()))
         if kind not in {"workspace", "index"} or enabled is not True:
             raise ValueError(f"Source {name!r} must declare workspace = true or index = true")
@@ -138,7 +160,7 @@ class Workspace:
 
     root_project: Project
     projects: Mapping[str, Project]
-    sources: Mapping[str, str]
+    sources: Mapping[str, str | LocalWheelSource]
     source_policy: str
 
     @property
@@ -185,13 +207,13 @@ class Workspace:
                     for member in projects.values():
                         if member.root == project.root:
                             continue
-                        for name, kind in declared_sources(member, projects).items():
+                        for name, kind in declared_sources(member, projects, root=project.root).items():
                             if sources.setdefault(name, kind) != kind:
                                 raise ValueError(f"Conflicting workspace source declarations for {name}")
                     if (
                         project.name and canonical_name(project.name) in projects
                         and projects[canonical_name(project.name)].root == project.root
-                        and sources.get(canonical_name(project.name)) == "index"
+                        and sources.get(canonical_name(project.name)) not in (None, "workspace")
                     ):
                         raise ValueError("The workspace root project is always installed editably")
                     return cls(project, projects, MappingProxyType(sources), policy)

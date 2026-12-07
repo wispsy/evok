@@ -43,6 +43,37 @@ Members need distinct distribution names, static versions, and their own
 dependencies before their dependents. Use `--build` to include local build
 requirements.
 
+### Local wheel sources
+
+An ordinary dependency can select a local wheel by declaring its filename
+and SHA256. A relative path is interpreted from the manifest that declares
+it and stored relative to the lock root. An absolute path describes a
+machine-local source. Evok checks both the archive digest and the resolved
+wheel metadata, and records the actual file URI in the installed
+distribution's `direct_url.json`.
+
+```toml
+[tool.evok.sources]
+local-library = { path = "wheels/local_library-1.0-py3-none-any.whl", sha256 = "<wheel SHA256>" }
+```
+
+If a source moves independently of its workspace, create
+`.evok/source-map.toml` in the lock root and give the normalized distribution
+name an explicit absolute path. The mapping is local to the machine. The
+replacement must satisfy the locked archive and metadata digests. A missing
+or changed wheel fails before activation. For a path inside the lock root,
+symlinks must resolve inside that root unless a source map explicitly
+selects a different location.
+
+```toml
+local-library = "/opt/wispsy/wheels/local_library-1.0-py3-none-any.whl"
+```
+
+Local wheel locks use schema 4. Existing locks remain readable. An
+installation can replay local wheels and previously cached index wheels
+without contacting an index. Directory and source distribution dependencies
+require separate source support.
+
 ### Install and run within a workspace
 
 `ev lock`, `ev install`, `ev sync`, and `ev env` share the workspace root's
