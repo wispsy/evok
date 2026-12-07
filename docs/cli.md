@@ -17,7 +17,9 @@ the base dependencies. `ev sync` and `ev run` replay the selection in
 ### `ev workspace graph [directory]`
 
 Declare workspace members in the root `pyproject.toml`. An existing
-`[project]` at the root is also a workspace project.
+`[project]` at the root is also a workspace package unless the workspace
+sets `package = false`. A virtual root can declare Python requirements,
+runtime dependencies, and dependency groups without providing importable code.
 
 ```toml
 [tool.evok.workspace]
@@ -28,7 +30,7 @@ local-library = { workspace = true }
 ```
 
 Workspace membership makes a project available to workspace builds. The
-root project is installed editably. Explicit source policy also installs
+package root is installed editably. Explicit source policy also installs
 members selected with `{ workspace = true }`. Use `{ index = true }` to resolve
 a matching distribution from the configured index. A requirement matching
 an unclaimed workspace name needs one of these declarations or its own

@@ -59,7 +59,7 @@ def declared_sources(project: Project, projects: Mapping[str, Project]) -> dict[
 
 
 def _member_projects(root: Project, table: Mapping) -> Mapping[str, Project]:
-    unknown = set(table) - {"members", "source-policy"}
+    unknown = set(table) - {"members", "source-policy", "package"}
     if unknown:
         raise ValueError(f"Unknown workspace settings: {', '.join(sorted(unknown))}")
     patterns = table.get("members", ())
@@ -83,7 +83,10 @@ def _member_projects(root: Project, table: Mapping) -> Mapping[str, Project]:
             paths.add(directory)
 
     projects = {}
-    declarations = [root] if "project" in root.config else []
+    package = table.get("package", True)
+    if not isinstance(package, bool):
+        raise TypeError("Workspace package must be a boolean")
+    declarations = [root] if package and "project" in root.config else []
     declarations.extend(Project.load(path) for path in sorted(paths))
     for project in declarations:
         name = project.name
@@ -143,6 +146,10 @@ class Workspace:
         return self.root_project.root
 
     @property
+    def root_is_package(self) -> bool:
+        return any(project.root == self.root for project in self.projects.values())
+
+    @property
     def local_names(self) -> frozenset[str]:
         return frozenset(
             name
@@ -181,7 +188,11 @@ class Workspace:
                         for name, kind in declared_sources(member, projects).items():
                             if sources.setdefault(name, kind) != kind:
                                 raise ValueError(f"Conflicting workspace source declarations for {name}")
-                    if project.name and sources.get(canonical_name(project.name)) == "index":
+                    if (
+                        project.name and canonical_name(project.name) in projects
+                        and projects[canonical_name(project.name)].root == project.root
+                        and sources.get(canonical_name(project.name)) == "index"
+                    ):
                         raise ValueError("The workspace root project is always installed editably")
                     return cls(project, projects, MappingProxyType(sources), policy)
                 return None
