@@ -67,3 +67,37 @@ def test_standalone_script_keeps_in_process_arguments(tmp_path, capsys, monkeypa
     assert main(["run", str(script), "--flag"]) == 0
     assert capsys.readouterr().out == "['--flag']\n"
     assert sys.argv is original
+
+
+def test_exec_runs_installed_tools_and_keeps_the_caller_directory(
+    wheel_index, tmp_path, capfd, monkeypatch
+):
+    wheel_index.add("example-pkg", "1.0")
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname="consumer"\ndependencies=["example-pkg"]\n'
+    )
+    assert main(["install", str(tmp_path), "--index-url", wheel_index.url]) == 0
+    capfd.readouterr()
+    app = tmp_path / "examples"
+    app.mkdir()
+    monkeypatch.chdir(app)
+    (app / "show_args.py").write_text(
+        "import os, sys\n"
+        "from pathlib import Path\n"
+        "assert Path(sys.prefix) == Path(os.environ['VIRTUAL_ENV'])\n"
+        "print(Path.cwd().name, sys.argv[1:])\n"
+        "raise SystemExit(7)\n"
+    )
+    monkeypatch.setenv("PYTHONHOME", str(tmp_path / "missing"))
+    assert main(["exec", "example-pkg", "--flag"]) == 0
+    assert capfd.readouterr().out == "installed from a wheel\n"
+    assert main(["exec", "-m", "show_args", "--flag", "two words"]) == 7
+    assert capfd.readouterr().out == "examples ['--flag', 'two words']\n"
+
+    monkeypatch.chdir(tmp_path.parent)
+    assert main(["exec", "--project", str(tmp_path), "example-pkg"]) == 0
+    capfd.readouterr()
+    assert main(["exec", "--project", str(tmp_path), "sh"]) == 1
+    assert "unavailable in the locked environment" in capfd.readouterr().err
+    assert main(["exec", "--project", str(tmp_path), "/bin/sh"]) == 1
+    assert "installed command name" in capfd.readouterr().err

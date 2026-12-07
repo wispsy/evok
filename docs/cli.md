@@ -306,6 +306,24 @@ ev lock
 ev run main.py --flag value
 ```
 
+### `ev exec [--project directory] [-m] <target> [args...]`
+
+Run an executable from the locked environment's `bin` directory or use `-m`
+to run a Python module. Run `ev install --group <group>` first to include any
+declared development tools, or replay an existing lock with `ev sync`.
+
+```sh
+ev exec peaches test tests --backend native
+ev exec -m peaches lint src --json
+```
+
+Evok discovers the project from the caller's directory unless `--project`
+supplies a directory to search. It verifies the locked environment and holds
+its lease until the command exits. The command inherits the caller's working
+directory, input and output streams, and the arguments following its name.
+Evok removes inherited `PYTHONHOME` and `PYTHONPATH` and forwards the command's
+exit status. The requested executable must exist inside the locked environment.
+
 ### `ev info`
 Display system details, Python runtime version, global cache path, and active reflink filesystem capability (`clonefile`, `ficlone`, or `hardlink`).
 
