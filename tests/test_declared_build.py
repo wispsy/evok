@@ -226,6 +226,39 @@ def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
     assert not wheel_index.requests
 
 
+def test_changed_direct_sdist_digest_refreshes_installed_provenance(wheel_index, tmp_path):
+    source = tmp_path / "project"
+    _project(source, "from evok_build.backend import build_wheel\n")
+    builder = Builder(source)
+    archive = builder.execute(builder.plan("sdist"), tmp_path / "dist").path
+    content = archive.read_bytes()
+    url = wheel_index.offer("example", archive.name, content, sidecar=False)
+    root = tmp_path / "consumer"
+    root.mkdir()
+    manifest = root / "pyproject.toml"
+    lock = root / "evok.lock"
+
+    def install(archive_content):
+        digest = wheel_index.digest(archive_content)
+        requirement = f"example @ {url}#sha256={digest}"
+        manifest.write_text(
+            f'[project]\nname = "consumer"\ndependencies = {json.dumps([requirement])}\n'
+        )
+        wheel_index.responses[url] = archive_content
+        assert main(["install", str(root), "--index-url", wheel_index.url]) == 0
+        wheel_hash = json.loads(lock.read_bytes())["wheels"][0]["sha256"]
+        installed = root / ".evok/venv"
+        direct_url = next(installed.glob("lib/python*/site-packages/example-*.dist-info/direct_url.json"))
+        assert json.loads(direct_url.read_bytes())["archive_info"]["hashes"]["sha256"] == digest
+        return wheel_hash
+
+    first = install(content)
+    # Changing the gzip timestamp changes the sdist identity without
+    # changing the extracted files or wheel produced by this backend.
+    updated = content[:4] + bytes([content[4] ^ 1]) + content[5:]
+    assert install(updated) == first
+
+
 def test_sdist_rejects_links_before_backend_execution(wheel_index, tmp_path, capsys):
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
