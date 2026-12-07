@@ -110,15 +110,21 @@ class SdistFile:
     sha256: str
 
 
+@dataclass(frozen=True)
+class DirectoryBuildSource:
+    path: str
+    sha256: str
+
+
 @dataclass(frozen=True, kw_only=True)
 class SourceWheelFile(WheelFile):
-    source: SdistFile
+    source: SdistFile | DirectoryBuildSource
     build_requirements: tuple[tuple[str, str], ...]
 
     def download(self, client: PyPISimpleClient) -> bytes:
         def missing():
             raise ValueError(
-                f"Verified wheel for {self.source.filename} is absent from the artifact cache; run ev lock"
+                f"Verified generated wheel {self.filename} is absent from the artifact cache; run ev lock"
             )
 
         content = ArtifactCache().fetch(
@@ -144,27 +150,45 @@ class LocalWheelSource:
         return Path(self.path).name
 
     def locate(self, root: Path, name: str) -> Path:
-        mapping = root / ".evok" / "source-map.toml"
-        try:
-            with mapping.open("rb") as stream:
-                overrides = tomllib.load(stream)
-        except FileNotFoundError:
-            overrides = {}
-        override = overrides.get(name)
-        if override is not None and (not isinstance(override, str) or not Path(override).is_absolute()):
-            raise ValueError(f"Source map for {name} must specify an absolute path")
-        declared = Path(self.path)
-        selected = Path(override) if override is not None else root / declared
-        try:
-            resolved = selected.resolve(strict=True)
-        except FileNotFoundError as error:
-            raise ValueError(f"Local wheel for {name} is missing: {selected}; supply a source map") from error
-        if (
-            override is None and not declared.is_absolute() and ".." not in declared.parts
-            and not resolved.is_relative_to(root)
-        ):
-            raise ValueError(f"Local wheel for {name} escapes the project root")
-        return resolved
+        return _locate_local(self.path, root, name, "wheel")
+
+
+@dataclass(frozen=True)
+class LocalDirectorySource:
+    path: str
+    editable: bool = False
+
+    def locate(self, root: Path, name: str) -> Path:
+        source = _locate_local(self.path, root, name, "source directory")
+        if not source.is_dir() or not (source / "pyproject.toml").is_file():
+            raise ValueError(f"Local source for {name} needs a directory containing pyproject.toml")
+        if source == root or root.is_relative_to(source):
+            raise ValueError(f"Local source for {name} includes the lock root")
+        return source
+
+
+def _locate_local(path: str, root: Path, name: str, kind: str) -> Path:
+    mapping = root / ".evok" / "source-map.toml"
+    try:
+        with mapping.open("rb") as stream:
+            overrides = tomllib.load(stream)
+    except FileNotFoundError:
+        overrides = {}
+    override = overrides.get(name)
+    if override is not None and (not isinstance(override, str) or not Path(override).is_absolute()):
+        raise ValueError(f"Source map for {name} must specify an absolute path")
+    declared = Path(path)
+    selected = Path(override) if override is not None else root / declared
+    try:
+        resolved = selected.resolve(strict=True)
+    except FileNotFoundError as error:
+        raise ValueError(f"Local {kind} for {name} is missing: {selected}; supply a source map") from error
+    if (
+        override is None and not declared.is_absolute() and ".." not in declared.parts
+        and not resolved.is_relative_to(root)
+    ):
+        raise ValueError(f"Local {kind} for {name} escapes the project root")
+    return resolved
 
 
 @dataclass(frozen=True, kw_only=True)

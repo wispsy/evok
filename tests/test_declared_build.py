@@ -226,6 +226,39 @@ def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
     assert not wheel_index.requests
 
 
+def test_changed_direct_sdist_digest_refreshes_installed_provenance(wheel_index, tmp_path):
+    source = tmp_path / "project"
+    _project(source, "from evok_build.backend import build_wheel\n")
+    builder = Builder(source)
+    archive = builder.execute(builder.plan("sdist"), tmp_path / "dist").path
+    content = archive.read_bytes()
+    url = wheel_index.offer("example", archive.name, content, sidecar=False)
+    root = tmp_path / "consumer"
+    root.mkdir()
+    manifest = root / "pyproject.toml"
+    lock = root / "evok.lock"
+
+    def install(archive_content):
+        digest = wheel_index.digest(archive_content)
+        requirement = f"example @ {url}#sha256={digest}"
+        manifest.write_text(
+            f'[project]\nname = "consumer"\ndependencies = {json.dumps([requirement])}\n'
+        )
+        wheel_index.responses[url] = archive_content
+        assert main(["install", str(root), "--index-url", wheel_index.url]) == 0
+        wheel_hash = json.loads(lock.read_bytes())["wheels"][0]["sha256"]
+        installed = root / ".evok/venv"
+        direct_url = next(installed.glob("lib/python*/site-packages/example-*.dist-info/direct_url.json"))
+        assert json.loads(direct_url.read_bytes())["archive_info"]["hashes"]["sha256"] == digest
+        return wheel_hash
+
+    first = install(content)
+    # Changing the gzip timestamp changes the sdist identity without
+    # changing the extracted files or wheel produced by this backend.
+    updated = content[:4] + bytes([content[4] ^ 1]) + content[5:]
+    assert install(updated) == first
+
+
 def test_sdist_rejects_links_before_backend_execution(wheel_index, tmp_path, capsys):
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
@@ -240,6 +273,80 @@ def test_sdist_rejects_links_before_backend_execution(wheel_index, tmp_path, cap
     assert main(["lock", str(tmp_path), "--index-url", wheel_index.url]) == 1
     assert "Unsupported source distribution member" in capsys.readouterr().err
     assert not (tmp_path / "evok.lock").exists()
+
+
+@pytest.mark.parametrize("editable", [False, True])
+def test_directory_dependency_replays_after_remap(wheel_index, tmp_path, capsys, editable):
+    source = tmp_path / "project"
+    _project(
+        source, "from evok_build.backend import build_editable, build_wheel\n",
+    )
+    manifest = source / "pyproject.toml"
+    manifest.write_text(
+        manifest.read_text().replace('version = "1.0"', 'version = "1.0"\ndependencies = ["runtime"]')
+    )
+    wheel_index.add("runtime", "1.0")
+    wheel_index.add("example", "9.0")
+    root = tmp_path / "consumer"
+    root.mkdir()
+    path = str(source) if editable else "../project"
+    (root / "pyproject.toml").write_text(
+        '[project]\nname = "consumer"\ndependencies = ["example>=1"]\n'
+        f"[tool.evok.sources]\nexample = {{path = {json.dumps(path)}, editable = {str(editable).lower()}}}\n"
+    )
+    assert main(["install", str(root), "--index-url", wheel_index.url]) == 0
+    lock = root / "evok.lock"
+    before = lock.read_bytes()
+    record = json.loads(before)
+    assert record["version"] == 7
+    assert (record["editables"][0] if editable else record["wheels"][0]["source"])["path"] == path
+    assert any(wheel["filename"].startswith("runtime-") for wheel in record["wheels"])
+    assert "file://" not in before.decode()
+
+    active = (root / ".evok/venv").resolve()
+    moved = source.rename(tmp_path / "moved")
+    assert main(["sync", str(root)]) == 1
+    assert (root / ".evok/venv").resolve() == active
+    assert "supply a source map" in capsys.readouterr().err
+    (root / ".evok/source-map.toml").write_text(f"example = {json.dumps(str(moved))}\n")
+    wheel_index.responses.clear()
+    wheel_index.requests.clear()
+    assert main(["sync", str(root)]) == 0
+    assert main(["env", "verify", "--project", str(root)]) == 0
+    assert lock.read_bytes() == before
+    assert not wheel_index.requests
+    active = (root / ".evok/venv").resolve()
+    provenance = next(active.glob("lib/python*/site-packages/example-1.0.dist-info/direct_url.json"))
+    assert json.loads(provenance.read_text()) == {
+        "url": moved.as_uri(), "dir_info": {"editable": True} if editable else {},
+    }
+    (moved / "src/example/__init__.py").write_text("VALUE = 42\n")
+    probe = f"import example, runtime; assert example.VALUE == {42 if editable else 1}"
+    subprocess.run([active / "bin/python", "-I", "-c", probe], check=True)
+    assert main(["sync", str(root)]) == (0 if editable else 1)
+    manifest = moved / "pyproject.toml"
+    manifest.write_text(manifest.read_text().replace('"runtime"', '"other-runtime"'))
+    assert main(["sync", str(root)]) == 1
+    assert (root / ".evok/venv").resolve() == active
+    assert lock.read_bytes() == before
+
+
+def test_directory_source_refuses_symlinks_and_identity_substitution(tmp_path, capsys):
+    source = tmp_path / "project"
+    _project(source, "from evok_build.backend import build_wheel\n")
+    root = tmp_path / "consumer"
+    root.mkdir()
+    (root / "pyproject.toml").write_text(
+        '[project]\nname = "consumer"\ndependencies = ["different"]\n'
+        '[tool.evok.sources]\ndifferent = {path = "../project"}\n'
+    )
+    link = source / "jump"
+    link.symlink_to(root / "pyproject.toml")
+    assert main(["lock", str(root)]) == 1
+    assert "Cannot read local project source: jump" in capsys.readouterr().err
+    link.unlink()
+    assert main(["lock", str(root)]) == 1
+    assert "Local source metadata does not identify different" in capsys.readouterr().err
 
 
 def test_recursive_sdist_build_requirements_report_a_cycle(wheel_index, tmp_path, capsys):

@@ -12,7 +12,7 @@ from types import MappingProxyType
 from evok_build import Builder
 
 from evok.dependency_groups import project_requirements
-from evok.index import LocalWheelSource
+from evok.index import LocalDirectorySource, LocalWheelSource
 from evok.markers import marker_applies
 from evok.pep440 import BitPackedVersion
 from evok.project import Project
@@ -40,9 +40,17 @@ def _workspace_table(project: Project) -> Mapping | None:
     return table
 
 
+def _source_location(value: str, project: Project, root: Path | None) -> str:
+    path = Path(value)
+    return (
+        os.path.normpath(path) if path.is_absolute()
+        else os.path.relpath(project.root / path, root or project.root)
+    )
+
+
 def declared_sources(
     project: Project, projects: Mapping[str, Project], *, root: Path | None = None
-) -> dict[str, str | LocalWheelSource]:
+) -> dict[str, str | LocalWheelSource | LocalDirectorySource]:
     """Read and validate source claims in a project."""
     sources = _settings(project).get("sources", {})
     if not isinstance(sources, Mapping):
@@ -52,6 +60,12 @@ def declared_sources(
         normalized = canonical_name(name)
         if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", normalized) or normalized in claims:
             raise ValueError(f"Invalid or duplicate source name: {name!r}")
+        if isinstance(source, Mapping) and set(source) in ({"path"}, {"path", "editable"}):
+            value, editable = source["path"], source.get("editable", False)
+            if not isinstance(value, str) or not value or type(editable) is not bool:
+                raise ValueError(f"Source {name!r} requires a directory path and an optional editable boolean")
+            claims[normalized] = LocalDirectorySource(_source_location(value, project, root), editable)
+            continue
         if isinstance(source, Mapping) and set(source) == {"path", "sha256"}:
             value, digest = source["path"], source["sha256"]
             if not isinstance(value, str) or not value or not isinstance(digest, str):
@@ -63,14 +77,10 @@ def declared_sources(
                 or not re.fullmatch(r"[a-fA-F0-9]{64}", digest)
             ):
                 raise ValueError(f"Source {name!r} requires a matching wheel filename and SHA256")
-            location = (
-                os.path.normpath(path) if path.is_absolute()
-                else os.path.relpath(project.root / path, root or project.root)
-            )
-            claims[normalized] = LocalWheelSource(location, digest.lower())
+            claims[normalized] = LocalWheelSource(_source_location(value, project, root), digest.lower())
             continue
         if not isinstance(source, Mapping) or len(source) != 1:
-            raise ValueError(f"Source {name!r} must declare workspace, index, or a wheel path and SHA256")
+            raise ValueError(f"Source {name!r} must declare workspace, index, a directory, or a hashed wheel")
         kind, enabled = next(iter(source.items()))
         if kind not in {"workspace", "index"} or enabled is not True:
             raise ValueError(f"Source {name!r} must declare workspace = true or index = true")
@@ -160,7 +170,7 @@ class Workspace:
 
     root_project: Project
     projects: Mapping[str, Project]
-    sources: Mapping[str, str | LocalWheelSource]
+    sources: Mapping[str, str | LocalWheelSource | LocalDirectorySource]
     source_policy: str
 
     @property

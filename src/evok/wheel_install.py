@@ -206,12 +206,15 @@ def plan_wheel_install(
     origin: str | None = None,
     origin_sha256: str | None = None,
     editable_root: Path | None = None,
+    directory_origin: bool = False,
 ) -> WheelInstallPlan:
     """Verify a wheel and describe each file placement before changing the environment."""
     name = WheelName.parse(filename)
     host = HostTags.current()
     if name is None or host.preference(name.tags) is None:
         raise ValueError(f"Wheel is incompatible with this interpreter: {filename}")
+    if directory_origin and (origin is None or urlsplit(origin).scheme != "file" or origin_sha256):
+        raise ValueError("A local directory origin requires a file URI")
     if origin is not None:
         location = urlsplit(origin)
         if location.scheme == "file":
@@ -289,7 +292,10 @@ def plan_wheel_install(
         files.append(WheelInstallFile(library / dist_info / "INSTALLER", None, generated=b"evok\n"))
         provenance = None
         if origin is not None:
-            provenance = {"url": origin, "archive_info": {"hashes": {"sha256": origin_sha256 or digest}}}
+            provenance = (
+                {"url": origin, "dir_info": {}} if directory_origin
+                else {"url": origin, "archive_info": {"hashes": {"sha256": origin_sha256 or digest}}}
+            )
         elif editable_root is not None:
             provenance = {"url": editable_root.resolve().as_uri(), "dir_info": {"editable": True}}
         if provenance is not None:
