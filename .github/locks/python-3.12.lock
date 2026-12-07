@@ -5,7 +5,7 @@
       "pytest>=9.2.0",
       "ruff>=0.17.4",
       "pytest-cov>=7.1.0",
-      "evok-build>=0.1.0,<0.2.0"
+      "evok-build>=0.1.1,<0.2.0"
     ],
     "groups": [
       "dev"

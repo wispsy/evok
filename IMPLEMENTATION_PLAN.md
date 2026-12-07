@@ -182,7 +182,7 @@ from their checked-in backend through PEP 517 `backend-path`.
   dependents. Qualify wheel, sdist, and editable targets before expanding to
   application bundles, runtime executables, and deployment artifacts.
 
-### Release gate ledger
+### Product release gates
 
 | Gate | State | Evidence or remaining work |
 | --- | --- | --- |
@@ -190,7 +190,15 @@ from their checked-in backend through PEP 517 `backend-path`.
 | Verified project execution | Adopted | `tests/test_run.py` and `tests/test_install.py`. Peaches' development workflow uses the locked command and repair path. |
 | Isolated declared backends | Independently qualified for wheel and sdist, regression-tested for editable hooks and workspace build dependencies | `tests/test_declared_build.py` qualifies workspace backend selection, hook and transitive build requirements, isolated installation without index access, and cycle reporting. Pretty Notebook `5dc06a3` produced independently installable `prettynb` and `prettynb-web` distributions using setuptools. [BUILD-01](https://github.com/wispsy/evok/issues/84) remains open for editable lock integration and the expanded ecosystem pilot. |
 | Build receipts and cache | Native reuse regression-tested | [PLAN-01](https://github.com/wispsy/evok/issues/89) qualifies digest verification and native invalidation for source contents, executable modes, metadata and backend inputs. Declared receipts record verified digests with reuse disabled. |
-| Published compatibility | Blocked | Starting main `eb93286` builds Evok 0.6.0 and Evok Build 0.1.1. GitHub and PyPI carry Evok 0.4.0 and Evok Build 0.1.0. Requalify the paired release candidates before publication. |
+| Reproducible backend | Required | Evok requires Evok Build 0.1.1 or newer. The artifact CI uses the independently built workspace backend, and the release workflow uses the published dependency. |
+
+### Consumer adoption and broader compatibility
+
+The Evok development workflow keeps its full Ruff policy and independent
+pytest and pytest-cov checks. A qualified Peaches profile can run as an
+additional required check. Adoption of native testing and coverage follows
+the published Peaches qualification. Broader Ruff parity and general
+declared-backend cache reuse are separate compatibility work.
 
 ## Evok 0.8 runtime and interpreter management
 

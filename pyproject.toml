@@ -9,7 +9,7 @@ authors = [
     { name = "ellainng", email = "299958882+ellainng@users.noreply.github.com" }
 ]
 requires-python = ">=3.12"
-dependencies = ["evok-build>=0.1.0,<0.2.0"]
+dependencies = ["evok-build>=0.1.1,<0.2.0"]
 
 [project.scripts]
 ev = "evok.cli:main"
