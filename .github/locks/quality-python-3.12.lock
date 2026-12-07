@@ -1,0 +1,52 @@
+{
+  "index": "https://pypi.org/simple/",
+  "project": {
+    "dependencies": [
+      "peaches==0.5.0",
+      "evok-build>=0.1.0,<0.2.0"
+    ],
+    "groups": [
+      "quality"
+    ],
+    "requires-python": ">=3.12"
+  },
+  "target": {
+    "markers": [],
+    "python": [
+      [
+        ">=3.11",
+        true
+      ],
+      [
+        ">=3.12",
+        true
+      ]
+    ],
+    "target": {
+      "architecture": "x86_64",
+      "debug": false,
+      "free_threaded": false,
+      "implementation": "cpython",
+      "platform": "linux",
+      "platform_build": null,
+      "platform_release": null,
+      "platform_version": "2.28",
+      "python": "3.12"
+    }
+  },
+  "version": 3,
+  "wheels": [
+    {
+      "filename": "parse_py3-0.1.0-py3-none-any.whl",
+      "metadata_sha256": "530c7155ff947cdc1ac73dcaf5bbd84ad2905e68f56f9df795193ff9c6f83998",
+      "sha256": "d5946ff37190b7cafbd4c38afeb86b16d2aaee122a4423c6a4fa4b1c9866bcd3",
+      "url": "https://files.pythonhosted.org/packages/62/67/848010fecd908c0db65acdd42d84257acf23c9dfd5ba75d425fec24cb9b5/parse_py3-0.1.0-py3-none-any.whl"
+    },
+    {
+      "filename": "peaches-0.5.0-py3-none-any.whl",
+      "metadata_sha256": "56e1ab21e0654fa650197b57ad5c415b0cda27c758c02a835127ea6e220df0b3",
+      "sha256": "590a92c70f6a0d30d1978405e47ca6400e4f533754907b4cc01dba2781c8fcd4",
+      "url": "https://files.pythonhosted.org/packages/5d/8a/24d52c67e59c8453cc57bab32afd622ca2f8ae637cc77d586bee5b6ac25d/peaches-0.5.0-py3-none-any.whl"
+    }
+  ]
+}

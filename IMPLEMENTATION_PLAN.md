@@ -157,6 +157,14 @@ from their checked-in backend through PEP 517 `backend-path`.
 
 ## Evok 0.7 programmable build infrastructure
 
+- [TOOL-01](https://github.com/wispsy/evok/issues/75) executes installed tools
+  and Python modules through the verified workspace environment.
+- [ADOPT-01](https://github.com/wispsy/evok/issues/77) runs advisory Peaches
+  checks in a separate development group. Test migration requires matching
+  individual case outcomes on the supported Python matrix. Lint and coverage
+  migration require independent differential qualification.
+- Define explicit workspace source precedence and strengthen verification for
+  unexpected executable and import-affecting files.
 - Define a backend execution protocol for declared PEP 517 and PEP 660
   backends, including build requirements and isolation. Retain the checked-in
   bootstrap for Evok's own build.

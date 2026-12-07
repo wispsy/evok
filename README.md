@@ -113,6 +113,15 @@ ev info
 
 ---
 
+## Contributor quality checks
+
+For contributor quality checks, run `ev install --group quality` and
+`ev exec -m peaches check src tests packages/evok-build/src`. To produce the
+same syntax, lint, architecture, and advice reports as CI, run
+`ev exec python scripts/qualify_peaches.py dist/quality`.
+CI also runs Ruff and pytest with coverage while rule and test parity are
+qualified.
+
 ## Programmatic Python API
 
 Evok is built as a first-class Python library:

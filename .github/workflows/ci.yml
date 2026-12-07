@@ -45,6 +45,32 @@ jobs:
       - name: Run Pytest with Coverage
         run: .evok/venv/bin/python -m pytest --cov=evok --cov-report=term-missing
 
+  quality:
+    name: Peaches advisory reports
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9
+        with:
+          version: '0.13.9'
+          python-version: '3.12'
+      - name: Install the locked quality tools
+        env:
+          PYTHONPATH: src:packages/evok-build/src
+        run: >-
+          uv run --no-project --python 3.12 python -m evok install
+          --group quality --locked-wheels .github/locks/quality-python-3.12.lock
+      - name: Generate Peaches reports
+        run: .evok/venv/bin/python scripts/qualify_peaches.py "$RUNNER_TEMP/peaches-reports"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: peaches-reports
+          path: ${{ runner.temp }}/peaches-reports
+          if-no-files-found: ignore
+
   installed:
     name: Installed artifacts (${{ matrix.os }}, Python ${{ matrix.python }})
     runs-on: ${{ matrix.os }}
