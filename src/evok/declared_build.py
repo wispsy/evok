@@ -16,14 +16,16 @@ import zipfile
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path, PurePosixPath
 
+from evok.environment_integrity import RECEIPT_NAME
 from evok.index import WheelFile, _wheel_metadata
 from evok.install import InstallInputs, _resolve_install, execute_install
 from evok.metadata import parse_metadata_bytes
 from evok.pep440 import BitPackedVersion
 from evok.project import Project
-from evok.resolver import canonical_name
+from evok.project_files import project_mutex
+from evok.resolver import InMemoryProvider, Resolver, canonical_name
 from evok.targets import ResolutionTarget, TargetContext
-from evok.wheel_install import plan_wheel_install
+from evok.wheel_install import WheelInstallPlan, execute_wheel_install, plan_wheel_install
 from evok.workspace import Workspace, declared_sources
 
 
@@ -239,7 +241,7 @@ def _build(
     output.mkdir()
     arguments = {"config_settings": config_settings}
     prepared = None
-    if target == "wheel":
+    if target != "sdist":
         metadata_dir = state / "metadata"
         metadata_dir.mkdir()
         has_metadata, name = _hook(
@@ -247,7 +249,7 @@ def _build(
             environment,
             state,
             backend_path,
-            "prepare_metadata_for_build_wheel",
+            f"prepare_metadata_for_build_{target}",
             optional=True,
             metadata_directory=str(metadata_dir),
             **arguments,
@@ -256,11 +258,11 @@ def _build(
             metadata = _output(metadata_dir, name, ".dist-info", is_directory=True)
             prepared = _output(metadata, "METADATA", "METADATA").read_bytes()
             arguments["metadata_directory"] = str(metadata)
-    arguments[f"{target}_directory"] = str(output)
+    arguments["sdist_directory" if target == "sdist" else "wheel_directory"] = str(output)
     _, name = _hook(project, environment, state, backend_path, f"build_{target}", **arguments)
-    path = _output(output, name, ".whl" if target == "wheel" else ".tar.gz")
+    path = _output(output, name, ".tar.gz" if target == "sdist" else ".whl")
     try:
-        if target == "wheel":
+        if target != "sdist":
             content = path.read_bytes()
             plan_wheel_install(environment, path.name, content)
             raw_metadata = _wheel_metadata(content)
@@ -292,14 +294,7 @@ def _build(
     return artifact, identity
 
 
-def build_declared(
-    directory: Path | str,
-    dist: Path | str,
-    *,
-    index_url: str = "https://pypi.org/simple/",
-    config_settings: dict | None = None,
-) -> BuildReceipt:
-    """Build and verify a declared wheel and sdist in separate build environments."""
+def _load_backend(directory: Path | str) -> tuple[Project, str, tuple[Path, ...]]:
     project = Project.load(directory)
     backend = project.build_system.backend
     if not backend or "requires" not in project.config.get("build-system", {}):
@@ -311,15 +306,25 @@ def build_declared(
         if relative.is_absolute() or not path.is_relative_to(project.root) or not path.is_dir():
             raise BuildError("backend-path must name directories within the project")
         backend_path.append(path)
+    return project, backend, tuple(backend_path)
+
+
+def build_declared(
+    directory: Path | str,
+    dist: Path | str,
+    *,
+    index_url: str = "https://pypi.org/simple/",
+    config_settings: dict | None = None,
+) -> BuildReceipt:
+    """Build and verify a declared wheel and sdist in separate build environments."""
+    project, backend, backend_path = _load_backend(directory)
     configuration = hashlib.sha256((project.root / "pyproject.toml").read_bytes()).hexdigest()
     destination = Path(dist).resolve()
     with tempfile.TemporaryDirectory(prefix="evok-declared-") as temporary:
         state = Path(temporary).resolve()
         artifacts, identities = zip(
             *(
-                _build(
-                    project, state / target, index_url, tuple(backend_path), target, config_settings
-                )
+                _build(project, state / target, index_url, backend_path, target, config_settings)
                 for target in ("wheel", "sdist")
             ),
             strict=True,
@@ -346,3 +351,77 @@ def build_declared(
         tuple(sorted(config_settings or {})),
         published,
     )
+
+
+def install_declared_editable(
+    directory: Path | str,
+    environment: Path | str,
+    *,
+    index_url: str = "https://pypi.org/simple/",
+    config_settings: dict | None = None,
+) -> WheelInstallPlan:
+    """Install a PEP 660 wheel into a prepared virtual environment and discard the wheel."""
+    project, _, backend_path = _load_backend(directory)
+    target = Path(environment).resolve()
+    python = target / "bin" / "python"
+    venv_config = target / "pyvenv.cfg"
+    if (
+        not venv_config.is_file() or not python.is_file()
+        or python.resolve() != Path(sys.executable).resolve()
+    ):
+        raise BuildError("Editable installation requires an environment for this interpreter")
+    if (target / RECEIPT_NAME).exists() or (target / RECEIPT_NAME).is_symlink():
+        raise BuildError("Editable hooks require a separately prepared virtual environment")
+    lines = venv_config.read_text(encoding="utf-8").splitlines()
+    options = {
+        name.strip(): value.strip().lower()
+        for name, separator, value in (line.partition("=") for line in lines)
+        if separator
+    }
+    if options.get("include-system-site-packages") != "false":
+        raise BuildError("Editable hooks require an environment without system site packages")
+
+    with tempfile.TemporaryDirectory(prefix="evok-editable-hook-") as temporary:
+        artifact, _ = _build(
+            project,
+            Path(temporary).resolve() / "editable",
+            index_url,
+            backend_path,
+            "editable",
+            config_settings,
+        )
+        content = artifact.path.read_bytes()
+        metadata = parse_metadata_bytes(_wheel_metadata(content))
+        context = TargetContext(ResolutionTarget.current())
+        if metadata.requires_python and not context.allows_python(metadata.requires_python):
+            raise BuildError("Editable metadata requires a different Python version")
+        with project_mutex(target):
+            installed = subprocess.check_output(
+                [
+                    str(python),
+                    "-I",
+                    "-c",
+                    (
+                        "import importlib.metadata as m, json;"
+                        "print(json.dumps([(d.metadata['Name'], d.version, d.requires or [],"
+                        "d.metadata.get_all('Provides-Extra', [])) for d in m.distributions()]))"
+                    ),
+                ],
+                timeout=30,
+            )
+            provider = InMemoryProvider()
+            for name, version, requirements, extras in json.loads(installed):
+                if canonical_name(name) == canonical_name(metadata.name):
+                    raise BuildError(f"Distribution is already present: {metadata.name}")
+                provider.add_package(
+                    name,
+                    version,
+                    requirements,
+                    optional_dependencies={extra: () for extra in extras},
+                )
+            Resolver(provider, applies=context.applies).resolve(metadata.requires_dist)
+            plan = plan_wheel_install(
+                target, artifact.path.name, content, editable_root=project.root
+            )
+            execute_wheel_install(plan, content)
+    return plan
