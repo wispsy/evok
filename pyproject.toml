@@ -1,6 +1,6 @@
 [project]
 name = "evok"
-version = "0.6.0"
+version = "0.7.0"
 description = "Programmable Python package management and builds"
 readme = "README.md"
 license = "MIT"
@@ -42,6 +42,7 @@ source-include = [
     "scripts/*.py",
     "packaging/homebrew/Formula/*.rb",
     "docs/*.md",
+    "CHANGELOG.md",
     "IMPLEMENTATION_PLAN.md",
     "packages/evok-build/LICENSE",
     "packages/evok-build/README.md",
