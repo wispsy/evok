@@ -45,6 +45,9 @@ jobs:
       - name: Run Pytest with Coverage
         run: .evok/venv/bin/python -m pytest --cov=evok --cov-report=term-missing
 
+      - name: Compare version matching with packaging
+        run: .evok/venv/bin/python scripts/qualify_specifiers.py
+
   quality:
     name: Peaches advisory reports
     runs-on: ubuntu-latest

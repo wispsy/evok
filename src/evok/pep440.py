@@ -248,13 +248,17 @@ class VersionSpecifier:
         self.is_wildcard = self.target_str.endswith(".*")
         if self.is_wildcard:
             prefix = self.target_str[:-2]
-            if self.op not in {"==", "!="} or not re.fullmatch(r"(?:\d+!)?\d+(?:\.\d+)*", prefix):
+            if self.op not in {"==", "!="} or not re.fullmatch(
+                r"[vV]?(?:[0-9]+!)?[0-9]+(?:\.[0-9]+)*", prefix
+            ):
                 raise ValueError(f"Invalid wildcard specifier: {clause!r}")
             version = BitPackedVersion(prefix)
             self.prefix_epoch = version.epoch
             self.prefix_parts = version.release
         else:
             self.target = BitPackedVersion(self.target_str)
+            if self.target.local and self.op not in {"==", "!="}:
+                raise ValueError(f"Local version requires an equality specifier: {clause!r}")
             if self.op == "~=" and len(self.target.release) < 2:
                 raise ValueError(f"Compatible release specifier needs two components: {clause!r}")
 
@@ -276,18 +280,21 @@ class VersionSpecifier:
             return not equal
         lhs, rhs = ver._public_key(), self.target._public_key()
         if self.op == "<":
-            return lhs < rhs and not (
-                ver.is_prerelease
-                and not self.target.is_prerelease
-                and ver._release_key() == self.target._release_key()
-            )
+            if not self.target.is_prerelease:
+                # A final release or post release excludes its own prerelease family.
+                epoch, release, pre, post, _ = rhs
+                stage = pre if self.target.is_postrelease else (STAGE_DEV, 0)
+                rhs = (epoch, release, stage, post, 0)
+            return lhs < rhs
         elif self.op == "<=":
             return lhs <= rhs
         elif self.op == ">":
             return lhs > rhs and not (
                 ver.is_postrelease
                 and not self.target.is_postrelease
+                and not self.target.is_devrelease
                 and ver._release_key() == self.target._release_key()
+                and ver._pre == self.target._pre
             )
         elif self.op == ">=":
             return lhs >= rhs
