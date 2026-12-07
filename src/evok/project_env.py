@@ -13,13 +13,11 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from evok.environment_integrity import verify
+from evok.environment_integrity import PREVIOUS_NAME, RECEIPT_NAME, verify
 from evok.project_files import project_mutex, replace_project_file
 
 _ENV_NAME = re.compile(r"env-[a-z0-9_]{8}")
 _IDENTITY = re.compile(r"[0-9a-f]{64}")
-_RECEIPT = ".evok-environment.json"
-_PREVIOUS = ".evok-previous"
 
 
 @contextmanager
@@ -77,7 +75,7 @@ class ProjectEnvironments:
             or not (path / "bin" / "python").is_file()
         ):
             return None
-        receipt = path / _RECEIPT
+        receipt = path / RECEIPT_NAME
         if receipt.is_symlink():
             return None
         if not receipt.is_file():
@@ -105,7 +103,7 @@ class ProjectEnvironments:
     def previous(self, path: Path | None) -> Path | None:
         if path is None:
             return None
-        record = path / _PREVIOUS
+        record = path / PREVIOUS_NAME
         if not record.is_file() or record.is_symlink():
             return None
         name = record.read_text(encoding="utf-8").strip()
@@ -123,7 +121,7 @@ class ProjectEnvironments:
             previous = self.previous(active)
             if previous is not None and not self._can_activate(previous):
                 previous = None
-        replace_project_file(path / _PREVIOUS, (previous.name if previous else "").encode())
+        replace_project_file(path / PREVIOUS_NAME, (previous.name if previous else "").encode())
         return self._switch(path)
 
     def _switch(self, path: Path) -> Path:
@@ -136,7 +134,7 @@ class ProjectEnvironments:
 
     def _complete(self, path: Path, identity: str, integrity: dict) -> None:
         receipt = {"identity": identity, "created": time.time(), "integrity": integrity}
-        replace_project_file(path / _RECEIPT, json.dumps(receipt).encode())
+        replace_project_file(path / RECEIPT_NAME, json.dumps(receipt).encode())
 
     def _can_activate(self, path: Path) -> bool:
         environment = self._read(path)

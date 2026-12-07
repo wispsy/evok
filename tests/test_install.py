@@ -134,3 +134,62 @@ def test_sync_recovers_an_interrupted_lock_and_activation(
     assert store.active() == (old if damage_replacement else replacement)
     assert (lock.read_bytes() == previous_lock) is damage_replacement
     assert not (store.state / ".evok-install-transaction.json").exists()
+
+
+@pytest.mark.parametrize("drift", ["added file", "mode", "interpreter alias"])
+def test_verify_rejects_unrecorded_environment_changes(wheel_index, tmp_path, capsys, drift):
+    wheel_index.add("example-pkg", "1.0")
+    config = tmp_path / "pyproject.toml"
+    config.write_text('[project]\nname="consumer"\ndependencies=["example-pkg"]\n')
+    assert main(["install", str(tmp_path), "--index-url", wheel_index.url]) == 0
+    store = ProjectEnvironments(tmp_path)
+    old = store.active()
+    scripts = old / "bin"
+    subprocess.run([str(scripts / "python"), "-I", "-c", "import example_pkg"], check=True)
+    assert list(old.glob("lib/python*/site-packages/example_pkg/__pycache__/*.pyc"))
+    verify = ["env", "verify", "--project", str(tmp_path)]
+    assert main(verify) == 0
+    if drift == "added file":
+        changed = next(old.glob("lib/python*/site-packages")) / "additional.pth"
+        changed.write_text("# Unrecorded path file\n")
+    elif drift == "mode":
+        changed = scripts / "example-pkg"
+        changed.chmod(0o644)
+    else:
+        changed = scripts / "python3"
+        changed.unlink()
+        changed.symlink_to("missing-interpreter")
+    capsys.readouterr()
+    assert main(verify) == 1
+    assert "damaged files" in capsys.readouterr().err
+    assert store.active() == old
+
+    wheel_index.requests.clear()
+    assert main(["sync", str(tmp_path)]) == 0
+    assert store.active() != old
+    assert changed.exists() or changed.is_symlink()
+    assert not wheel_index.requests
+    assert main(verify) == 0
+
+    config.write_text('[project]\nname="consumer"\ndependencies=[]\n')
+    assert main(verify) == 1
+    assert "stale" in capsys.readouterr().err
+
+
+def test_sync_upgrades_layout_receipts_without_deleting_the_previous_environment(tmp_path):
+    import json
+
+    (tmp_path / "pyproject.toml").write_text('[project]\nname="consumer"\n')
+    assert main(["install", str(tmp_path)]) == 0
+    store = ProjectEnvironments(tmp_path)
+    old = store.active()
+    receipt = old / ".evok-environment.json"
+    data = json.loads(receipt.read_text())
+    del data["integrity"]["layout"]
+    receipt.write_text(json.dumps(data))
+
+    verify = ["env", "verify", "--project", str(tmp_path)]
+    assert main(verify) == 1
+    assert main(["sync", str(tmp_path)]) == 0
+    assert store.previous(store.active()) == old
+    assert main(verify) == 0

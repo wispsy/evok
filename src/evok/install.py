@@ -206,7 +206,9 @@ def _provision(plan: InstallPlan, store: ProjectEnvironments) -> Path:
     store.active()
     identity = plan.identity
     for environment in store.installed():
-        if environment.identity == identity and verify(environment.path, environment.integrity):
+        if environment.identity == identity and verify(
+            environment.path, environment.integrity, require_layout=True
+        ):
             return environment.path
 
     state = store.state
