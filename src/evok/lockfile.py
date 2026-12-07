@@ -13,10 +13,18 @@ from pathlib import Path
 from evok.dependency_groups import group_requirements, normalize_groups
 from evok.editable_lock import EditableBuildLock
 from evok.environment_integrity import verify
-from evok.index import LocalWheelFile, LocalWheelSource, WheelFile
+from evok.index import (
+    LocalWheelFile,
+    LocalWheelSource,
+    SdistFile,
+    SourceWheelFile,
+    WheelFile,
+    sdist_version,
+)
 from evok.install import EditableProject, InstallInputs, InstallPlan, _provision, _resolve_install
 from evok.markers import marker_environment
 from evok.metadata import PyPISimpleClient, _validate_index_url
+from evok.pep440 import BitPackedVersion
 from evok.project import Project
 from evok.project_env import _ENV_NAME, ProjectEnvironments, environment_lease
 from evok.project_files import project_mutex, replace_project_file
@@ -64,6 +72,10 @@ class Lockfile:
             if not portable:
                 raise ValueError("Declared editables require a portable lock target")
             version = 5
+        if any(isinstance(wheel, SourceWheelFile) for wheel in self.wheels):
+            if not portable:
+                raise ValueError("Source distributions require a portable lock target")
+            version = 6
         return (
             json.dumps(
                 {
@@ -97,7 +109,7 @@ class Lockfile:
         if not isinstance(data, dict) or "version" not in data:
             raise ValueError("Invalid Evok lockfile structure")
         version = data.get("version")
-        if type(version) is not int or version not in (1, 2, 3, 4, 5):
+        if type(version) is not int or version not in (1, 2, 3, 4, 5, 6):
             raise ValueError("Unsupported Evok lockfile version")
         keys = {"version", "project", "target", "index", "wheels"}
         if version >= 2 and "editables" in data:
@@ -134,6 +146,8 @@ class Lockfile:
             fields = {"filename", "url", "sha256", "metadata_sha256"}
             if not isinstance(item, dict):
                 raise TypeError("Invalid wheel record in Evok lockfile")
+            if version >= 6 and "source" in item:
+                fields.update(("source", "build_requirements"))
             local_path = version >= 4 and "path" in item
             if local_path:
                 fields = (fields - {"url"}) | {"path"}
@@ -142,7 +156,8 @@ class Lockfile:
             if set(item) != fields:
                 raise ValueError("Invalid wheel record in Evok lockfile")
             if any(
-                not isinstance(value, str) for field, value in item.items() if field != "direct"
+                not isinstance(value, str) for field, value in item.items()
+                if field not in ("direct", "source", "build_requirements")
             ):
                 raise ValueError("Wheel records must declare both SHA256 hashes")
             if local_path:
@@ -153,6 +168,27 @@ class Lockfile:
                     item["filename"], "", item["sha256"], item["metadata_sha256"],
                     direct=True, source=source,
                 )
+            elif "source" in fields:
+                source = item["source"]
+                requirements = item["build_requirements"]
+                if (
+                    not isinstance(source, dict) or set(source) != {"filename", "url", "sha256"}
+                    or any(not isinstance(value, str) for value in source.values())
+                    or not _DIGEST.fullmatch(source["sha256"]) or source["url"] != item["url"]
+                    or not isinstance(requirements, list)
+                    or any(
+                        not isinstance(pair, list) or len(pair) != 2
+                        or any(not isinstance(value, str) for value in pair)
+                        or WheelName.parse(pair[0]) is None or not _DIGEST.fullmatch(pair[1])
+                        for pair in requirements
+                    )
+                ):
+                    raise ValueError("Invalid locked source distribution or build requirements")
+                wheel = SourceWheelFile(**(item | {
+                    "source": SdistFile(**source),
+                    "build_requirements": tuple(tuple(pair) for pair in requirements),
+                }))
+                _validate_index_url(wheel.url)
             else:
                 wheel = WheelFile(**item)
                 _validate_index_url(wheel.url)
@@ -162,6 +198,10 @@ class Lockfile:
             ):
                 raise ValueError("Invalid wheel filename or SHA256 in Evok lockfile")
             distribution = canonical_name(filename.distribution)
+            if isinstance(wheel, SourceWheelFile) and (
+                sdist_version(wheel.source.filename, distribution) != BitPackedVersion(filename.version)
+            ):
+                raise ValueError("Locked source and generated wheel identities differ")
             if distribution in distributions:
                 raise ValueError(f"Duplicate wheel for {distribution} in Evok lockfile")
             distributions.add(distribution)

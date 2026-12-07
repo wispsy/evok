@@ -15,7 +15,14 @@ from pathlib import Path
 from evok.dependency_groups import group_requirements, project_requirements
 from evok.editable_lock import EditableBuildLock, editable_configuration
 from evok.environment_integrity import snapshot, verify
-from evok.index import LocalWheelFile, LocalWheelSource, PyPIProvider, WheelCandidate, WheelFile
+from evok.index import (
+    LocalWheelFile,
+    LocalWheelSource,
+    PyPIProvider,
+    SourceWheelFile,
+    WheelCandidate,
+    WheelFile,
+)
 from evok.metadata import PyPISimpleClient
 from evok.pep440 import BitPackedVersion
 from evok.project import Project
@@ -338,7 +345,8 @@ def _provision(plan: InstallPlan, store: ProjectEnvironments) -> Path:
         for wheel in plan.wheels:
             content = wheel.download(client)
             install = plan_wheel_install(
-                environment, wheel.filename, content, origin=wheel.url if wheel.direct else None
+                environment, wheel.filename, content, origin=wheel.url if wheel.direct else None,
+                origin_sha256=wheel.source.sha256 if wheel.direct and isinstance(wheel, SourceWheelFile) else None,
             )
             execute_wheel_install(install, content)
             records.append(install.record)

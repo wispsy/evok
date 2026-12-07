@@ -91,6 +91,47 @@ class WheelFile:
         return _verified_read(client, metadata_url, self.metadata_sha256, _METADATA_LIMIT)
 
 
+def sdist_version(filename: str, name: str) -> BitPackedVersion | None:
+    if not re.fullmatch(r"[A-Za-z0-9._+!-]+\.tar\.gz", filename):
+        return None
+    distribution, sep, version = filename.removesuffix(".tar.gz").rpartition("-")
+    if not sep or canonical_name(distribution) != name:
+        return None
+    try:
+        return BitPackedVersion(version)
+    except ValueError:
+        return None
+
+
+@dataclass(frozen=True)
+class SdistFile:
+    filename: str
+    url: str
+    sha256: str
+
+
+@dataclass(frozen=True, kw_only=True)
+class SourceWheelFile(WheelFile):
+    source: SdistFile
+    build_requirements: tuple[tuple[str, str], ...]
+
+    def download(self, client: PyPISimpleClient) -> bytes:
+        def missing():
+            raise ValueError(
+                f"Verified wheel for {self.source.filename} is absent from the artifact cache; run ev lock"
+            )
+
+        content = ArtifactCache().fetch(
+            self.sha256, limit=_WHEEL_LIMIT, label=self.filename, download=missing,
+        )
+        if self.metadata_sha256 != hashlib.sha256(_wheel_metadata(content)).hexdigest():
+            raise ValueError(f"Wheel metadata differs from source resolution for {self.filename}")
+        return content
+
+    def read_metadata(self, client: PyPISimpleClient) -> bytes:
+        return _wheel_metadata(self.download(client))
+
+
 @dataclass(frozen=True)
 class LocalWheelSource:
     """A declared wheel path and digest anchored to the lock's project root."""
@@ -208,6 +249,30 @@ class WheelCandidate(Candidate):
         return self._resolved
 
 
+@dataclass(kw_only=True)
+class _SdistCandidate(Candidate):
+    source: SdistFile
+    client: PyPISimpleClient
+    context: TargetContext
+
+    @cached_property
+    def _resolved(self) -> WheelCandidate:
+        from evok.source_build import prepare_sdist
+
+        if self.context.target != ResolutionTarget.current():
+            raise CandidateUnavailable("Source distributions must be built on the target interpreter")
+        wheel = prepare_sdist(
+            self.source, self.client, self.name, self.version, direct=self.direct_url is not None,
+        )
+        return WheelCandidate(
+            self.name, self.version, direct_url=self.direct_url,
+            wheel=wheel, _client=self.client, _context=self.context,
+        ).prepare()
+
+    def prepare(self) -> WheelCandidate:
+        return self._resolved
+
+
 class PyPIProvider:
     """Expose indexed compatible wheels to Evok's backtracking resolver."""
 
@@ -284,9 +349,25 @@ class PyPIProvider:
                 raise CandidateUnavailable(
                     f"Invalid direct wheel URL for {name}: {error}"
                 ) from error
+            if digest is not None and (version := sdist_version(filename, name)) is not None:
+                source = SdistFile(filename, url, digest[1].lower())
+                locked = self.locked_wheel(name)
+                if locked is not None or self.requires_locked_wheels:
+                    if not isinstance(locked, SourceWheelFile) or not locked.direct or locked.source != source:
+                        raise CandidateUnavailable(f"Direct source for {name} is absent from the snapshot")
+                    self._direct[key] = WheelCandidate(
+                        name, version, direct_url=reference,
+                        wheel=locked, _client=self.client, _context=self.context,
+                    )
+                else:
+                    self._direct[key] = _SdistCandidate(
+                        name, version, direct_url=reference, source=source,
+                        client=self.client, context=self.context,
+                    )
+                return self._direct[key]
             if digest is None or wheel_name is None:
                 raise CandidateUnavailable(
-                    f"Direct reference for {name} requires a wheel URL and #sha256"
+                    f"Direct reference for {name} requires a wheel or .tar.gz URL and #sha256"
                 )
             if (
                 canonical_name(wheel_name.distribution) != name
@@ -331,6 +412,20 @@ class PyPIProvider:
             if not isinstance(filename, str) or not isinstance(location, str):
                 raise TypeError(f"Invalid file name or URL for {name}")
             wheel_name = WheelName.parse(filename)
+            if wheel_name is None and (source_version := sdist_version(filename, name)) is not None:
+                source_digest = _sha256(entry.get("hashes"))
+                requires_python = entry.get("requires-python")
+                if source_digest is None or (
+                    requires_python and not self.context.allows_python(requires_python)
+                ):
+                    continue
+                source_url = urlsplit(urljoin(project_url, location))._replace(fragment="").geturl()
+                source = SdistFile(filename, source_url, source_digest)
+                candidate = _SdistCandidate(
+                    name, source_version, source=source, client=self.client, context=self.context,
+                )
+                candidates.append((source_version, (), (), filename, candidate))
+                continue
             if wheel_name is None or canonical_name(wheel_name.distribution) != name:
                 continue
             preference = self.host.preference(wheel_name.tags)

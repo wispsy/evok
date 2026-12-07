@@ -204,6 +204,7 @@ def plan_wheel_install(
     content: bytes,
     *,
     origin: str | None = None,
+    origin_sha256: str | None = None,
     editable_root: Path | None = None,
 ) -> WheelInstallPlan:
     """Verify a wheel and describe each file placement before changing the environment."""
@@ -220,6 +221,8 @@ def plan_wheel_install(
             _validate_index_url(origin)
         if editable_root is not None:
             raise ValueError("A wheel cannot have both archive and editable origins")
+    if origin_sha256 is not None and (origin is None or not re.fullmatch(r"[a-f0-9]{64}", origin_sha256)):
+        raise ValueError("An archive origin digest requires an origin URL and a SHA256")
     digest = hashlib.sha256(content).hexdigest()
     root = Path(environment).resolve()
     schemes = _schemes(root, name)
@@ -286,7 +289,7 @@ def plan_wheel_install(
         files.append(WheelInstallFile(library / dist_info / "INSTALLER", None, generated=b"evok\n"))
         provenance = None
         if origin is not None:
-            provenance = {"url": origin, "archive_info": {"hashes": {"sha256": digest}}}
+            provenance = {"url": origin, "archive_info": {"hashes": {"sha256": origin_sha256 or digest}}}
         elif editable_root is not None:
             provenance = {"url": editable_root.resolve().as_uri(), "dir_info": {"editable": True}}
         if provenance is not None:
