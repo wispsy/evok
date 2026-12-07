@@ -89,3 +89,24 @@ def test_versions_from_package_index():
     assert SpecifierSet("==1.0.*").contains("1")
     assert not SpecifierSet("==1.0.*").contains("1!1.0")
     assert not SpecifierSet(">1.0").contains("1.0.post1")
+
+
+def test_exclusive_bounds_distinguish_release_families():
+    assert not VersionSpecifier("<1.0").contains("1.0rc1")
+    assert VersionSpecifier("<1.0.post1").contains("1.0rc1")
+    assert not VersionSpecifier("<1.0.post1").contains("1.0.post1.dev0")
+    assert not VersionSpecifier(">1.0a1").contains("1.0a1.post1")
+    assert VersionSpecifier(">1.0a1").contains("1.0.post1")
+    assert VersionSpecifier(">1.0.dev1").contains("1.0.post1")
+    assert VersionSpecifier(">1.0.post1").contains("1.0.post2")
+
+
+def test_local_labels_and_version_prefixes_in_specifiers():
+    assert VersionSpecifier("==V1!1.0.*").contains("1!1.0.post1")
+    assert not VersionSpecifier("!=v1!1.0.*").contains("1!1.0.post1")
+    assert VersionSpecifier("==1.0+local").contains("1.0+local")
+    assert VersionSpecifier(">=1.0").contains("1.0+local")
+    with pytest.raises(ValueError, match="Local version requires an equality specifier"):
+        VersionSpecifier(">=1.0+local")
+    with pytest.raises(ValueError, match="Local version requires an equality specifier"):
+        VersionSpecifier("~=1.0+local")

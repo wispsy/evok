@@ -165,6 +165,9 @@ from their checked-in backend through PEP 517 `backend-path`.
   migration require independent differential qualification.
 - [ENV-03](https://github.com/wispsy/evok/issues/79) verifies active environments
   against a current lock and detects unrecorded files, permissions, and symlinks.
+- [COMPAT-02](https://github.com/wispsy/evok/issues/81) compares ordering and
+  explicit specifier decisions with the `packaging` version in the CI lock.
+  Candidate selection and prerelease fallback require separate qualification.
 - Define explicit workspace source precedence.
 - Define a backend execution protocol for declared PEP 517 and PEP 660
   backends, including build requirements and isolation. Retain the checked-in
