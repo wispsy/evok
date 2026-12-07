@@ -1,5 +1,10 @@
 # Evok Python API Reference
 
+Use `evok.execution.run_project_command(target, args=(), project=None, module=False)`
+to execute a project tool through an existing lock and receive a
+`subprocess.CompletedProcess`. The function uses the caller's working directory
+and retains the verified environment for the lifetime of the subprocess.
+
 Evok exposes a first-class, importable Python library API for programmatic dependency resolution, cache management, and in-process ephemeral environment orchestration.
 
 ---

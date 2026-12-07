@@ -298,6 +298,31 @@ def cmd_run(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_exec(args: argparse.Namespace) -> int:
+    """Run an installed executable or a Python module in a locked environment."""
+    import subprocess
+    import zipfile
+
+    from evok.execution import run_project_command
+    from evok.resolver import ResolutionError
+
+    try:
+        result = run_project_command(
+            args.target, args.args, project=args.project, module=args.module
+        )
+    except (
+        OSError,
+        ResolutionError,
+        TypeError,
+        ValueError,
+        subprocess.SubprocessError,
+        zipfile.BadZipFile,
+    ) as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return 1
+    return result.returncode if result.returncode >= 0 else 128 - result.returncode
+
+
 def cmd_install(args: argparse.Namespace) -> int:
     """Install the current project's declared dependencies into an Evok environment."""
     import subprocess
@@ -669,6 +694,12 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument("script", help="Python script to run")
     p_run.add_argument("args", nargs=argparse.REMAINDER, help="Arguments passed to script")
 
+    p_exec = subparsers.add_parser("exec", help="Run a tool in the project's locked environment")
+    p_exec.add_argument("--project", help="Directory from which to discover the project")
+    p_exec.add_argument("-m", "--module", action="store_true", help="Run a Python module")
+    p_exec.add_argument("target", help="Installed executable or Python module name")
+    p_exec.add_argument("args", nargs=argparse.REMAINDER, help="Arguments passed to the tool")
+
     # info
     subparsers.add_parser("info", help="Display runtime environment and filesystem capabilities")
 
@@ -692,6 +723,7 @@ def main(argv: list[str] | None = None) -> int:
         "env": cmd_environment,
         "cache": cmd_cache,
         "run": cmd_run,
+        "exec": cmd_exec,
         "info": cmd_info,
     }
 
