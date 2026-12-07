@@ -198,8 +198,8 @@ Independent bootstrap installs Evok and Evok Build as wheels. The native
 development workflow uses Evok-managed environments, Peaches syntax and
 Wispsy Core v1, and the independently qualified Peaches test runner.
 The required CI retains the full Ruff policy and pytest with pytest-cov.
-The paired candidates matched 118 test identities and outcomes, five
-runner controls, and exact line sets in 32 files at Evok `5573645`.
+The paired candidates matched 119 test identities and outcomes, five
+runner controls, and exact line sets in 32 files at Evok `f90aa5a`.
 Broader Ruff parity and declared-backend cache reuse remain compatibility
 work.
 

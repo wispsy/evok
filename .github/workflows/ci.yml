@@ -52,7 +52,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: wispsy/peaches
-          ref: c074ac92ccda87cad421b574aaf202ea1398a4b5
+          ref: 184bab5e2eafc4d8db0b5c9b6df1f2c393092810
           path: peaches-qualification
           persist-credentials: false
       - name: Require Wispsy Core and native test parity
@@ -64,7 +64,6 @@ jobs:
           mkdir -p "$work/source"
           git archive HEAD | tar -x -C "$work/source"
           uv build --wheel --offline --no-sources --python "$PYTHON_VERSION" . --out-dir "$work/dist"
-          uv build --wheel --no-sources --python "$PYTHON_VERSION" "$RUNNER_TEMP/peaches-qualification" --out-dir "$work/dist"
           uv venv --python "$PYTHON_VERSION" "$work/reference"
           uv venv --python "$PYTHON_VERSION" "$work/native"
           reference=(pytest==9.2.0)
@@ -74,7 +73,7 @@ jobs:
             coverage+=(--line-coverage)
           fi
           uv pip install --python "$work/reference/bin/python" "$work/dist"/evok-*.whl 'evok-build==0.1.1' "${reference[@]}"
-          uv pip install --python "$work/native/bin/python" "$work/dist"/evok-*.whl 'evok-build==0.1.1' "$work/dist"/peaches-*.whl
+          uv pip install --python "$work/native/bin/python" "$work/dist"/evok-*.whl 'evok-build==0.1.1' 'peaches==0.6.0'
           "$work/native/bin/python" -I -m peaches lint --profile wispsy-core-v1 src packages/evok-build/src tests
           "$work/reference/bin/python" "$RUNNER_TEMP/peaches-qualification/scripts/qualify_evok.py" "$work/source" \
             --pytest-python "$work/reference/bin/python" --native-python "$work/native/bin/python" "${coverage[@]}"
