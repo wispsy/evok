@@ -41,6 +41,13 @@ direct push path against protected main.
 
 ## Evok Build
 
+Evok Build 0.1.1 fixes the wheel timestamp for the generated `RECORD`
+entry. Version 0.1.0 writes the current local time into that ZIP member.
+Identical sources built in different two-second ZIP timestamp intervals
+can therefore yield different wheel hashes. The installed artifact
+qualification checks the fixed timestamp on both distributions. Native
+build reproducibility for Evok 0.7 requires Evok Build 0.1.1 or later.
+
 Evok Build releases use tags such as `evok-build-v0.1.1` and the GitHub
 Actions environment `pypi-build`. The same release workflow selects the
 distribution from the tag, checks the exact artifact pair, and qualifies

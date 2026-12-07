@@ -94,6 +94,7 @@ wheel-exclude = ["notes.txt"]
     assert first_wheel.sha256 == builder.execute(wheel_plan, tmp_path / "repeat").sha256
     with zipfile.ZipFile(first_wheel.path) as wheel:
         dist_info = "example_tools-1.2.0.dist-info"
+        assert wheel.getinfo(f"{dist_info}/RECORD").date_time == (1980, 1, 1, 0, 0, 0)
         assert wheel.read("example/tools/data.txt") == b"example"
         assert "example/tools/notes.txt" not in wheel.namelist()
         assert wheel.read(f"{dist_info}/entry_points.txt") == (
