@@ -17,6 +17,8 @@ def main() -> None:
         ("3.13", "dev", "python-3.13.lock"),
         ("3.14", "dev", "python-3.14.lock"),
         ("3.12", "quality", "quality-python-3.12.lock"),
+        ("3.13", "quality", "quality-python-3.13.lock"),
+        ("3.14", "quality", "quality-python-3.14.lock"),
     )
     for version, group, filename in snapshots:
         target = ResolutionTarget(version, "cpython", "linux", "x86_64", platform_version="2.28")

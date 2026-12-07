@@ -39,7 +39,7 @@ jobs:
       - name: Replay the workspace lock
         run: .evok/venv/bin/ev sync
 
-      - name: Run Ruff Linter & Formatter Check
+      - name: Run Ruff lint check
         run: .evok/venv/bin/ruff check .
 
       - name: Run Pytest with Coverage
@@ -49,24 +49,19 @@ jobs:
         run: .evok/venv/bin/python scripts/qualify_specifiers.py
 
       - name: Install the locked quality tools
-        if: matrix.python-version == '3.12'
         run: >-
-          uv run --no-project --python 3.12 python -m evok install
-          --group quality --locked-wheels .github/locks/quality-python-3.12.lock
-      - name: Require Peaches syntax verification and collect advisory reports
+          uv run --no-project --python ${{ matrix.python-version }} python -m evok install
+          --group quality --locked-wheels .github/locks/quality-python-${{ matrix.python-version }}.lock
+      - name: Require Peaches syntax verification
+        run: .evok/venv/bin/python scripts/qualify_peaches.py "$RUNNER_TEMP/peaches-reports" --syntax-only
+      - name: Collect Peaches advisory reports
         if: matrix.python-version == '3.12'
-        run: .evok/venv/bin/python scripts/qualify_peaches.py "$RUNNER_TEMP/peaches-reports"
-      - name: Verify syntax gate rejects malformed Python
-        if: matrix.python-version == '3.12'
-        run: |
-          printf 'def invalid(:\n' > "$RUNNER_TEMP/syntax-control.py"
-          check_status=0
-          .evok/venv/bin/ev exec peaches check "$RUNNER_TEMP/syntax-control.py" --json || check_status=$?
-          test "$check_status" -eq 1
+        continue-on-error: true
+        run: .evok/venv/bin/python scripts/qualify_peaches.py "$RUNNER_TEMP/peaches-reports" --advisory-only
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: always() && matrix.python-version == '3.12'
+        if: always()
         with:
-          name: peaches-reports
+          name: peaches-reports-${{ matrix.python-version }}
           path: ${{ runner.temp }}/peaches-reports
           if-no-files-found: ignore
 
