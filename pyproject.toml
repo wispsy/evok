@@ -1,6 +1,6 @@
 [project]
 name = "evok"
-version = "0.6.0"
+version = "0.7.0"
 description = "Programmable Python package management and builds"
 readme = "README.md"
 license = "MIT"
@@ -26,7 +26,7 @@ test = [
     "ruff>=0.17.4",
 ]
 dev = [{include-group = "test"}, "pytest-cov>=7.1.0"]
-quality = ["peaches==0.5.0"]
+quality = ["peaches==0.6.0"]
 
 [tool.ruff]
 line-length = 100
@@ -42,6 +42,7 @@ source-include = [
     "scripts/*.py",
     "packaging/homebrew/Formula/*.rb",
     "docs/*.md",
+    "CHANGELOG.md",
     "IMPLEMENTATION_PLAN.md",
     "packages/evok-build/LICENSE",
     "packages/evok-build/README.md",

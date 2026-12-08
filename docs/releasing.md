@@ -13,9 +13,13 @@ dependency conflict chains, and environment verification and repair. The
 Evok-managed development matrix uses committed wheel snapshots. The installed
 artifact matrix independently verifies the build with uv and pip.
 
+Evok 0.7.0 adds verified local directories, PEP 517 source dependencies,
+and locked PEP 660 editable installations. See the
+[changelog](../CHANGELOG.md) and [CLI source contracts](cli.md#local-project-directories).
+
 ```sh
 uv build --offline --no-sources . --out-dir dist
-uv run --no-project python scripts/check_release.py dist --tag v0.6.0
+uv run --no-project python scripts/check_release.py dist --tag v0.7.0
 uv run --no-project python scripts/qualify.py dist
 uv run --no-project python scripts/qualify_native.py dist
 ```
@@ -47,6 +51,12 @@ Identical sources built in different two-second ZIP timestamp intervals
 can therefore yield different wheel hashes. The installed artifact
 qualification checks the fixed timestamp on both distributions. Native
 build reproducibility for Evok 0.7 requires Evok Build 0.1.1 or later.
+
+Evok Build 0.1.1 was published from `b8e21aa`. Independent installs
+verified the [PyPI files](https://pypi.org/project/evok-build/0.1.1/#files)
+against the [release receipt](https://github.com/wispsy/evok/actions/runs/47844626780).
+Building from the published sdist produced the published wheel byte for
+byte. The controlled-clock fixture also produced identical wheels.
 
 Evok Build releases use tags such as `evok-build-v0.1.1` and the GitHub
 Actions environment `pypi-build`. The same release workflow selects the
