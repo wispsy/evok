@@ -6,10 +6,11 @@
 
 > **Programmable Python package management and builds.**
 
-Evok resolves dependencies from PyPI, installs verified wheels in an isolated
-project environment, and previews and builds Python distributions through an
-importable API. The [wheel support guide](docs/cli.md#ev-resolve-requirements)
-covers universal and supported platform wheels.
+Evok resolves dependencies from PyPI and declared local projects, installs
+verified wheels in an isolated project environment, and builds Python
+distributions through an importable API. The
+[source guide](docs/cli.md#local-project-directories) covers local directories,
+source distributions, and locked editable installs.
 
 ---
 

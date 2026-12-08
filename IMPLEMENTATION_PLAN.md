@@ -194,11 +194,14 @@ from their checked-in backend through PEP 517 `backend-path`.
 
 ### Consumer adoption and broader compatibility
 
-The Evok development workflow keeps its full Ruff policy and independent
-pytest and pytest-cov checks. A qualified Peaches profile can run as an
-additional required check. Adoption of native testing and coverage follows
-the published Peaches qualification. Broader Ruff parity and general
-declared-backend cache reuse are separate compatibility work.
+Independent bootstrap installs Evok and Evok Build as wheels. The native
+development workflow uses Evok-managed environments, Peaches syntax and
+Wispsy Core v1, and the independently qualified Peaches test runner.
+The required CI retains the full Ruff policy and pytest with pytest-cov.
+The paired candidates matched 119 test identities and outcomes, five
+runner controls, and exact line sets in 32 files at Evok `f90aa5a`.
+Broader Ruff parity and declared-backend cache reuse remain compatibility
+work.
 
 ## Evok 0.8 runtime and interpreter management
 
