@@ -71,8 +71,74 @@ local-library = "/opt/wispsy/wheels/local_library-1.0-py3-none-any.whl"
 
 Local wheel locks use schema 4. Existing locks remain readable. An
 installation can replay local wheels and previously cached index wheels
-without contacting an index. Directory and source distribution dependencies
-require separate source support.
+without contacting an index.
+
+### Local project directories
+
+Select a project with a declared build backend using a directory path.
+The path can point to a project outside the workspace. Use an absolute
+path or a path relative to the declaring manifest. The source map can
+resolve a moved directory with the same locked identity.
+
+```toml
+[tool.evok.sources]
+library = { path = "../library" }
+live-library = { path = "../live-library", editable = true }
+```
+
+Evok builds a non-editable directory in isolation and resolves runtime
+dependencies from its generated metadata. It checks the distribution
+name and records the source-tree, generated wheel, metadata and build
+wheel digests. The staged source excludes Git metadata, environment and
+build directories, bytecode, and generated egg-info. Source tree links
+are rejected. Offline sync checks the current tree and replays the
+verified cached wheel. Re-lock after changing the tree or losing the
+generated wheel cache.
+
+An explicitly declared editable directory uses the PEP 660 workflow
+below. Evok checks the metadata inputs, including the explicitly
+declared inputs for dynamic metadata, and records the resolved version.
+Ordinary source edits remain visible. A remapped directory receives a
+fresh editable installation so the installed path refers to the new
+location. Both directory forms use lock schema 7 and record directory
+provenance in the installed distribution.
+
+### Source distribution dependencies
+
+Evok resolves hash-identified PEP 625 `.tar.gz` sources from a JSON
+Simple index. To select a particular archive, use a direct requirement
+with its SHA256 fragment. The archive must contain `pyproject.toml`
+with a declared PEP 517 backend and matching `PKG-INFO`. Evok checks
+archive paths, rejects links and special files, and resolves runtime
+metadata from the wheel built in an isolated environment. Recursive
+build requirements use the same resolver and report source build cycles.
+
+Source dependency locks use schema 6. The lock records the selected source,
+build requirement wheel hashes, generated wheel hash, and resolution
+metadata hash. Sync replays the verified generated wheel without running
+its backend. The generated wheel must be in the artifact cache. If it is
+missing, refresh the lock to rebuild it. Arbitrary backend outputs are
+not guaranteed to be byte-identical across builds. Sources are built on
+the target interpreter.
+
+### Locked declared editables
+
+Workspaces install selected projects editably. A selected project with a
+declared PEP 660 backend can use the ordinary `ev install` and `ev sync`
+commands on its target interpreter. The lock stores the backend-produced
+metadata digest, runtime dependencies, and exact wheel identities for
+bootstrap and hook-provided build requirements. This workflow currently
+supports index wheels for editable build dependencies. It replays
+offline when the required wheels are in Evok's artifact cache.
+
+Ordinary source edits take effect through the editable installation.
+Evok checks the manifest, setuptools configuration files, declared
+readme and license files, and in-tree backend inputs. Add any other
+metadata inputs to `[tool.evok.editable].metadata-inputs` as
+project-relative file paths. Projects with dynamic metadata must declare
+their metadata inputs. Refresh the lock when these files change.
+Editable wheels are rebuilt as needed in a temporary directory.
+An unsuccessful replacement preserves the prior environment and lock.
 
 ### Install and run within a workspace
 

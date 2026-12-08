@@ -16,8 +16,15 @@ import zipfile
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path, PurePosixPath
 
+from evok.editable_lock import EditableBuildLock
 from evok.environment_integrity import RECEIPT_NAME
-from evok.index import LocalWheelSource, WheelCandidate, WheelFile, _wheel_metadata
+from evok.index import (
+    LocalDirectorySource,
+    LocalWheelSource,
+    WheelCandidate,
+    WheelFile,
+    _wheel_metadata,
+)
 from evok.install import InstallInputs, _resolve_install, execute_install
 from evok.metadata import PyPISimpleClient, parse_metadata_bytes
 from evok.pep440 import BitPackedVersion
@@ -186,7 +193,7 @@ class _WorkspaceBuilds:
             project, _, backend_path = _load_backend(project.root)
             manifest = project.root / "pyproject.toml"
             configuration = hashlib.sha256(manifest.read_bytes()).hexdigest()
-            artifact, _ = _build(
+            artifact, *_ = _build(
                 project, self.state / name, self.index_url, backend_path, "wheel", None,
                 self, (*chain, name),
             )
@@ -217,6 +224,8 @@ def _environment(
     workspace_builds: _WorkspaceBuilds,
     chain: tuple[str, ...],
     previous: tuple[WheelFile, ...] | None = None,
+    *,
+    locked: bool = False,
 ):
     manifest = state / "pyproject.toml"
     manifest.write_text('[project]\nname = "build-environment"\n', encoding="utf-8")
@@ -236,6 +245,9 @@ def _environment(
         path_sources={
             name: source for name, source in sources.items() if isinstance(source, LocalWheelSource)
         },
+        directory_sources={
+            name: source for name, source in sources.items() if isinstance(source, LocalDirectorySource)
+        },
         source_root=workspace.root if workspace else project.root,
     )
     context = TargetContext(ResolutionTarget.current())
@@ -243,7 +255,7 @@ def _environment(
         inputs, index_url, context,
         tuple(wheel for wheel in previous if not isinstance(wheel, _WorkspaceBuildWheel))
         if previous is not None else None,
-        allow_new_wheels=previous is not None,
+        allow_new_wheels=previous is not None and not locked,
         build_candidate=lambda name: workspace_builds.candidate(name, context, chain),
     )
     return execute_install(plan).resolve(), plan.wheels
@@ -297,10 +309,16 @@ def _build(
     config_settings: dict | None,
     workspace_builds: _WorkspaceBuilds,
     chain: tuple[str, ...],
+    editable_lock: EditableBuildLock | None = None,
 ):
     state.mkdir(parents=True)
     bootstrap = project.build_system.requires
-    environment, wheels = _environment(project, state, index_url, bootstrap, workspace_builds, chain)
+    environment, wheels = _environment(
+        project, state, index_url, bootstrap, workspace_builds, chain,
+        editable_lock.bootstrap if editable_lock is not None else None,
+        locked=editable_lock is not None,
+    )
+    bootstrap_wheels = wheels
     has_requirements, additions = _hook(
         project,
         environment,
@@ -317,7 +335,9 @@ def _build(
             raise BuildError("Backend build requirements must be a list of strings")
         if additions:
             environment, wheels = _environment(
-                project, state, index_url, (*bootstrap, *additions), workspace_builds, chain, wheels
+                project, state, index_url, (*bootstrap, *additions), workspace_builds, chain,
+                editable_lock.build if editable_lock is not None else wheels,
+                locked=editable_lock is not None,
             )
 
     output = state / "artifacts"
@@ -377,7 +397,7 @@ def _build(
             wheel.source for wheel in wheels if isinstance(wheel, _WorkspaceBuildWheel)
         ),
     )
-    return artifact, identity
+    return artifact, identity, bootstrap_wheels, wheels
 
 
 def _load_backend(directory: Path | str) -> tuple[Project, str, tuple[Path, ...]]:
@@ -415,7 +435,7 @@ def build_declared(
                 _build(
                     project, state / target, index_url, backend_path, target, config_settings,
                     workspace_builds, chain,
-                )
+                )[:2]
                 for target in ("wheel", "sdist")
             ),
             strict=True,
@@ -442,6 +462,34 @@ def build_declared(
         tuple(sorted(config_settings or {})),
         published,
     )
+
+
+def build_locked_editable(
+    directory: Path,
+    index_url: str,
+    expected: EditableBuildLock | None = None,
+) -> tuple[str, bytes, EditableBuildLock]:
+    """Resolve editable metadata or rebuild it against a locked build selection."""
+    project, _, backend_path = _load_backend(directory)
+    with tempfile.TemporaryDirectory(prefix="evok-locked-editable-") as temporary:
+        state = Path(temporary).resolve()
+        artifact, _, bootstrap, wheels = _build(
+            project, state / "editable", index_url, backend_path, "editable", None,
+            _WorkspaceBuilds(project, state / "workspace", index_url),
+            (canonical_name(project.name),) if project.name else (), expected,
+        )
+        if any(type(wheel) is not WheelFile or wheel.direct for wheel in wheels):
+            raise BuildError("Locked declared editables require index wheels as build dependencies")
+        content = artifact.path.read_bytes()
+        raw = _wheel_metadata(content)
+        metadata = parse_metadata_bytes(raw)
+        selected = EditableBuildLock(
+            hashlib.sha256(raw).hexdigest(), tuple(metadata.requires_dist),
+            tuple(metadata.provides_extra), metadata.requires_python, bootstrap, wheels,
+        )
+        if expected is not None and selected != expected:
+            raise BuildError("Editable build inputs or metadata changed; run ev lock")
+        return artifact.path.name, content, selected
 
 
 def install_declared_editable(
@@ -474,7 +522,7 @@ def install_declared_editable(
 
     with tempfile.TemporaryDirectory(prefix="evok-editable-hook-") as temporary:
         state = Path(temporary).resolve()
-        artifact, _ = _build(
+        artifact, *_ = _build(
             project,
             state / "editable",
             index_url,

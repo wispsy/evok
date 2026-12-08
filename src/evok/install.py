@@ -9,18 +9,35 @@ import sys
 import tempfile
 import venv
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 from evok.dependency_groups import group_requirements, project_requirements
+from evok.editable_lock import EditableBuildLock, editable_configuration
 from evok.environment_integrity import snapshot, verify
-from evok.index import LocalWheelFile, LocalWheelSource, PyPIProvider, WheelCandidate, WheelFile
+from evok.index import (
+    DirectoryBuildSource,
+    LocalDirectorySource,
+    LocalWheelFile,
+    LocalWheelSource,
+    PyPIProvider,
+    SdistFile,
+    SourceWheelFile,
+    WheelCandidate,
+    WheelFile,
+)
 from evok.metadata import PyPISimpleClient
 from evok.pep440 import BitPackedVersion
 from evok.project import Project
 from evok.project_env import ProjectEnvironments
 from evok.project_files import project_mutex
-from evok.resolver import Candidate, CandidateUnavailable, InMemoryProvider, Resolver
+from evok.resolver import (
+    Candidate,
+    CandidateUnavailable,
+    InMemoryProvider,
+    Resolver,
+    canonical_name,
+)
 from evok.targets import ResolutionTarget, TargetContext
 from evok.wheel_install import execute_wheel_install, plan_wheel_install
 from evok.wheel_tags import WheelName
@@ -34,6 +51,9 @@ class EditableProject:
     name: str
     path: str
     sha256: str
+    build: EditableBuildLock | None = None
+    version: str | None = None
+    resolved_root: Path | None = field(default=None, compare=False, repr=False)
 
     @classmethod
     def inspect(cls, name: str, root: Path, project: Project) -> EditableProject:
@@ -69,6 +89,7 @@ class InstallInputs:
     unclaimed_members: frozenset[str] = frozenset()
     workspace_build_sources: frozenset[str] = frozenset()
     path_sources: Mapping[str, LocalWheelSource] = field(default_factory=dict)
+    directory_sources: Mapping[str, LocalDirectorySource] = field(default_factory=dict)
     source_root: Path | None = None
 
     @property
@@ -77,19 +98,28 @@ class InstallInputs:
 
     @classmethod
     def load(
-        cls, project: Project | Path | str, groups: tuple[str, ...], context: TargetContext
+        cls, project: Project | Path | str, groups: tuple[str, ...], context: TargetContext,
+        *, index_url: str = "https://pypi.org/simple/",
+        recorded_editables: tuple[EditableProject, ...] | None = None,
     ) -> InstallInputs:
         workspace = Workspace.discover(project.root if isinstance(project, Project) else project)
+        recorded = (
+            {editable.name: editable for editable in recorded_editables}
+            if recorded_editables is not None else None
+        )
         if workspace is None:
             if not isinstance(project, Project):
                 project = Project.load(project)
             sources = declared_sources(project, {})
             _check_python(project, context)
+            local = _directory_editables(project.root, sources, context, index_url, recorded)
             return cls(
-                project, project_requirements(project, groups),
+                project, project_requirements(project, groups) + _editable_requirements(local),
+                local,
                 index_only=frozenset(name for name, kind in sources.items() if kind == "index"),
                 path_sources={name: source for name, source in sources.items()
                               if isinstance(source, LocalWheelSource)},
+                directory_sources=_directory_sources(sources),
             )
 
         requirements = group_requirements(workspace.root_project, groups)
@@ -102,17 +132,88 @@ class InstallInputs:
         for name in order:
             member = workspace.projects[name]
             _check_python(member, context)
-            requirements += project_requirements(member)
-            local.append((EditableProject.inspect(name, workspace.root, member), member))
+            if member.build_system.backend in (None, "evok_build.backend", "uv_build"):
+                requirements += project_requirements(member)
+                editable = EditableProject.inspect(name, workspace.root, member)
+            else:
+                path = member.root.relative_to(workspace.root).as_posix()
+                editable = _declared_editable(name, path, member, context, index_url, recorded)
+                assert editable.build is not None
+                requirements += editable.build.dependencies
+            local.append((editable, member))
+        external = _directory_editables(workspace.root, workspace.sources, context, index_url, recorded)
         return cls(
             workspace.root_project,
-            requirements,
-            tuple(local),
+            requirements + _editable_requirements(external),
+            (*local, *external),
             frozenset(name for name, kind in workspace.sources.items() if kind == "index"),
             frozenset(workspace.projects) - workspace.sources.keys() - local_names,
             path_sources={name: source for name, source in workspace.sources.items()
                           if isinstance(source, LocalWheelSource)},
+            directory_sources=_directory_sources(workspace.sources),
         )
+
+
+def _directory_sources(
+    sources: Mapping[str, str | LocalWheelSource | LocalDirectorySource],
+) -> dict[str, LocalDirectorySource]:
+    return {name: source for name, source in sources.items()
+            if isinstance(source, LocalDirectorySource) and not source.editable}
+
+
+def _editable_requirements(local: tuple[tuple[EditableProject, Project], ...]) -> tuple[str, ...]:
+    return tuple(requirement for editable, _ in local if editable.build is not None
+                 for requirement in editable.build.dependencies)
+
+
+def _directory_editables(
+    root: Path, sources: Mapping[str, str | LocalWheelSource | LocalDirectorySource],
+    context: TargetContext, index_url: str,
+    recorded: dict[str, EditableProject] | None,
+) -> tuple[tuple[EditableProject, Project], ...]:
+    local = []
+    for name, source in sorted(sources.items()):
+        if isinstance(source, LocalDirectorySource) and source.editable:
+            project = Project.load(source.locate(root, name))
+            if not project.name or canonical_name(project.name) != name:
+                raise ValueError(f"Local editable metadata does not identify {name}")
+            _check_python(project, context)
+            editable = _declared_editable(
+                name, source.path, project, context, index_url, recorded, external=True,
+            )
+            local.append((editable, project))
+    return tuple(local)
+
+
+def _declared_editable(
+    name: str, path: str, project: Project, context: TargetContext, index_url: str,
+    recorded: dict[str, EditableProject] | None, *, external: bool = False,
+) -> EditableProject:
+    configuration = editable_configuration(project)
+    if recorded is None:
+        from evok.declared_build import build_locked_editable
+
+        if context.target != ResolutionTarget.current():
+            raise ValueError("Declared editable metadata must be resolved on the target interpreter")
+        filename, _, build = build_locked_editable(project.root, index_url)
+        wheel = WheelName.parse(filename)
+        assert wheel is not None
+        if editable_configuration(Project.load(project.root)) != configuration:
+            raise ValueError(f"Editable configuration changed during resolution: {name}")
+        editable = EditableProject(name, path, configuration, build, wheel.version if external else None)
+    else:
+        selected = recorded.get(name)
+        if (
+            selected is None or selected.build is None or selected.path != path
+            or selected.sha256 != configuration or external != (selected.version is not None)
+        ):
+            raise ValueError(f"Declared editable lock is stale for {name}; run ev lock")
+        editable = selected
+    assert editable.build is not None
+    needs_python = editable.build.requires_python
+    if needs_python and not context.allows_python(needs_python):
+        raise ValueError(f"{name} editable metadata requires Python {needs_python}")
+    return replace(editable, resolved_root=project.root) if external else editable
 
 
 class _LocalProvider:
@@ -128,14 +229,23 @@ class _LocalProvider:
         self.build_candidate = build_candidate
         self.names = {editable.name for editable, _ in inputs.locals}
         for editable, project in inputs.locals:
-            assert project.version is not None
+            version = editable.version or project.version
+            assert version is not None
+            build = editable.build
             self.local.add_package(
                 editable.name,
-                project.version,
-                optional_dependencies=project.metadata.optional_dependencies,
+                version,
+                list(build.dependencies) if build else None,
+                optional_dependencies=(
+                    {extra: () for extra in build.extras}
+                    if build else project.metadata.optional_dependencies
+                ),
             )
 
     def get_candidates(self, package_name: str) -> list[Candidate]:
+        directory = self.inputs.directory_sources.get(package_name)
+        if directory is not None:
+            return [self._directory_candidate(package_name, directory)]
         source = self.inputs.path_sources.get(package_name)
         if source is not None:
             wheel_name = WheelName.parse(source.filename)
@@ -167,9 +277,36 @@ class _LocalProvider:
             )
         return self.index.get_candidates(package_name)
 
+    def _directory_candidate(self, name: str, source: LocalDirectorySource) -> WheelCandidate:
+        from evok.source_build import prepare_directory, verify_directory
+
+        root = self.inputs.source_root or self.inputs.project.root
+        locked = self.index.locked_wheel(name)
+        if locked is not None:
+            if (
+                not isinstance(locked, SourceWheelFile)
+                or not isinstance(locked.source, DirectoryBuildSource)
+                or locked.source.path != source.path
+            ):
+                raise CandidateUnavailable(f"Local directory differs from the snapshot for {name}")
+            wheel = verify_directory(locked, source, root, name)
+        elif self.index.requires_locked_wheels:
+            raise CandidateUnavailable(f"Local directory is absent from the snapshot for {name}")
+        else:
+            if self.index.context.target != ResolutionTarget.current():
+                raise CandidateUnavailable("Local project builds must run on the target interpreter")
+            wheel = prepare_directory(source.locate(root, name), source.path, name, self.index.client)
+        filename = WheelName.parse(wheel.filename)
+        if filename is None or self.index.host.preference(filename.tags) is None:
+            raise CandidateUnavailable(f"Local project generated an incompatible wheel: {wheel.filename}")
+        return WheelCandidate(
+            name, BitPackedVersion(filename.version), wheel=wheel,
+            _client=self.index.client, _context=self.index.context,
+        )
+
     def get_direct_candidate(self, name: str, reference: str) -> Candidate:
-        if name in self.inputs.path_sources:
-            raise CandidateUnavailable(f"A direct wheel conflicts with the local source for {name}")
+        if name in self.inputs.path_sources or name in self.inputs.directory_sources:
+            raise CandidateUnavailable(f"A direct requirement conflicts with the local source for {name}")
         if name in self.names or name in self.inputs.workspace_build_sources:
             raise CandidateUnavailable(f"A direct wheel conflicts with workspace member {name}")
         if name in self.inputs.index_only:
@@ -206,8 +343,23 @@ class InstallPlan:
         direct = sorted((wheel.filename, wheel.url) for wheel in self.wheels if wheel.direct)
         if direct:
             inputs["direct"] = direct
+        direct_archives = sorted(
+            (wheel.filename, wheel.source.sha256)
+            for wheel in self.wheels
+            if wheel.direct and isinstance(wheel, SourceWheelFile) and isinstance(wheel.source, SdistFile)
+        )
+        if direct_archives:
+            inputs["direct_archives"] = direct_archives
         if self.editables:
-            inputs["editables"] = [(item.name, item.path, item.sha256) for item in self.editables]
+            inputs["editables"] = [
+                (item.name, item.path, item.sha256) if item.build is None
+                else (item.name, item.path, item.sha256, asdict(item.build))
+                for item in self.editables
+            ]
+        external_roots = [(item.name, str(item.resolved_root))
+                          for item in self.editables if item.resolved_root is not None]
+        if external_roots:
+            inputs["editable_roots"] = external_roots
         return hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
 
 
@@ -219,7 +371,9 @@ def plan_install(
 ) -> InstallPlan:
     """Resolve a project's static dependencies without writing to the project."""
     context = TargetContext(ResolutionTarget.current())
-    return _resolve_install(InstallInputs.load(project, groups, context), index_url, context)
+    return _resolve_install(
+        InstallInputs.load(project, groups, context, index_url=index_url), index_url, context
+    )
 
 
 def _check_python(project: Project, context: TargetContext) -> None:
@@ -293,13 +447,35 @@ def _provision(plan: InstallPlan, store: ProjectEnvironments) -> Path:
         records = []
         for wheel in plan.wheels:
             content = wheel.download(client)
+            source = wheel.source if isinstance(wheel, SourceWheelFile) else None
+            directory = isinstance(source, DirectoryBuildSource)
             install = plan_wheel_install(
-                environment, wheel.filename, content, origin=wheel.url if wheel.direct else None
+                environment, wheel.filename, content, origin=wheel.url if wheel.direct else None,
+                origin_sha256=source.sha256 if wheel.direct and isinstance(source, SdistFile) else None,
+                directory_origin=directory,
             )
             execute_wheel_install(install, content)
             records.append(install.record)
         for editable in plan.editables:
-            project = Project.load(store.root / editable.path)
+            project = Project.load(editable.resolved_root or store.root / editable.path)
+            if editable.build is not None:
+                from evok.declared_build import build_locked_editable
+
+                if editable_configuration(project) != editable.sha256:
+                    raise ValueError(f"Editable configuration changed before installation: {editable.name}")
+                filename, content, _ = build_locked_editable(project.root, plan.index_url, editable.build)
+                if editable.version is not None:
+                    wheel_name = WheelName.parse(filename)
+                    if wheel_name is None or BitPackedVersion(wheel_name.version) != BitPackedVersion(editable.version):
+                        raise ValueError(f"Editable metadata version differs from the lock for {editable.name}")
+                if editable_configuration(Project.load(project.root)) != editable.sha256:
+                    raise ValueError(f"Editable configuration changed during installation: {editable.name}")
+                install = plan_wheel_install(
+                    environment, filename, content, editable_root=project.root
+                )
+                execute_wheel_install(install, content)
+                records.append(install.record)
+                continue
             if EditableProject.inspect(editable.name, store.root, project) != editable:
                 raise ValueError(f"Editable project changed before installation: {editable.name}")
             builder = workspace_builder(project)

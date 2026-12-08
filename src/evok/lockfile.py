@@ -11,11 +11,22 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from evok.dependency_groups import group_requirements, normalize_groups
+from evok.editable_lock import EditableBuildLock
 from evok.environment_integrity import verify
-from evok.index import LocalWheelFile, LocalWheelSource, WheelFile
+from evok.index import (
+    DirectoryBuildSource,
+    LocalDirectorySource,
+    LocalWheelFile,
+    LocalWheelSource,
+    SdistFile,
+    SourceWheelFile,
+    WheelFile,
+    sdist_version,
+)
 from evok.install import EditableProject, InstallInputs, InstallPlan, _provision, _resolve_install
 from evok.markers import marker_environment
 from evok.metadata import PyPISimpleClient, _validate_index_url
+from evok.pep440 import BitPackedVersion
 from evok.project import Project
 from evok.project_env import _ENV_NAME, ProjectEnvironments, environment_lease
 from evok.project_files import project_mutex, replace_project_file
@@ -37,7 +48,10 @@ def _wheel_record(wheel: WheelFile) -> dict:
             "sha256": wheel.sha256,
             "metadata_sha256": wheel.metadata_sha256,
         }
-    return {key: value for key, value in asdict(wheel).items() if key != "direct" or value}
+    record = {key: value for key, value in asdict(wheel).items() if key != "direct" or value}
+    if isinstance(wheel, SourceWheelFile) and isinstance(wheel.source, DirectoryBuildSource):
+        del record["url"]
+    return record
 
 
 @dataclass(frozen=True)
@@ -59,6 +73,19 @@ class Lockfile:
             if not portable:
                 raise ValueError("Local wheels require a portable lock target")
             version = 4
+        if any(editable.build is not None for editable in self.editables):
+            if not portable:
+                raise ValueError("Declared editables require a portable lock target")
+            version = 5
+        if any(isinstance(wheel, SourceWheelFile) for wheel in self.wheels):
+            if not portable:
+                raise ValueError("Source distributions require a portable lock target")
+            version = 6
+        if any(editable.version is not None for editable in self.editables) or any(
+            isinstance(wheel, SourceWheelFile) and isinstance(wheel.source, DirectoryBuildSource)
+            for wheel in self.wheels
+        ):
+            version = 7
         return (
             json.dumps(
                 {
@@ -72,7 +99,11 @@ class Lockfile:
                     "index": self.index_url,
                     "wheels": [_wheel_record(wheel) for wheel in self.wheels],
                     **(
-                        {"editables": [asdict(editable) for editable in self.editables]}
+                        {"editables": [
+                            {key: value for key, value in asdict(editable).items()
+                             if key != "resolved_root" and value is not None}
+                            for editable in self.editables
+                        ]}
                         if self.editables
                         else {}
                     ),
@@ -89,7 +120,7 @@ class Lockfile:
         if not isinstance(data, dict) or "version" not in data:
             raise ValueError("Invalid Evok lockfile structure")
         version = data.get("version")
-        if type(version) is not int or version not in (1, 2, 3, 4):
+        if type(version) is not int or version not in (1, 2, 3, 4, 5, 6, 7):
             raise ValueError("Unsupported Evok lockfile version")
         keys = {"version", "project", "target", "index", "wheels"}
         if version >= 2 and "editables" in data:
@@ -126,15 +157,23 @@ class Lockfile:
             fields = {"filename", "url", "sha256", "metadata_sha256"}
             if not isinstance(item, dict):
                 raise TypeError("Invalid wheel record in Evok lockfile")
+            local_directory = (
+                version >= 7 and isinstance(item.get("source"), dict) and "path" in item["source"]
+            )
+            if version >= 6 and "source" in item:
+                fields.update(("source", "build_requirements"))
             local_path = version >= 4 and "path" in item
             if local_path:
                 fields = (fields - {"url"}) | {"path"}
             elif version >= 3 and item.get("direct") is True:
                 fields.add("direct")
+            if local_directory:
+                fields.remove("url")
             if set(item) != fields:
                 raise ValueError("Invalid wheel record in Evok lockfile")
             if any(
-                not isinstance(value, str) for field, value in item.items() if field != "direct"
+                not isinstance(value, str) for field, value in item.items()
+                if field not in ("direct", "source", "build_requirements")
             ):
                 raise ValueError("Wheel records must declare both SHA256 hashes")
             if local_path:
@@ -145,6 +184,37 @@ class Lockfile:
                     item["filename"], "", item["sha256"], item["metadata_sha256"],
                     direct=True, source=source,
                 )
+            elif "source" in fields:
+                source = item["source"]
+                requirements = item["build_requirements"]
+                if (
+                    not isinstance(source, dict)
+                    or set(source) != ({"path", "sha256"} if local_directory else {"filename", "url", "sha256"})
+                    or any(not isinstance(value, str) for value in source.values())
+                    or not _DIGEST.fullmatch(source["sha256"])
+                    or not isinstance(requirements, list)
+                    or any(
+                        not isinstance(pair, list) or len(pair) != 2
+                        or any(not isinstance(value, str) for value in pair)
+                        or WheelName.parse(pair[0]) is None or not _DIGEST.fullmatch(pair[1])
+                        for pair in requirements
+                    )
+                ):
+                    raise ValueError("Invalid locked source distribution or build requirements")
+                if local_directory:
+                    if not _valid_local_path(source["path"]) or item.get("direct") is not True:
+                        raise ValueError("Invalid locked local directory source")
+                    selected_source = DirectoryBuildSource(**source)
+                    item = item | {"url": ""}
+                else:
+                    if source["url"] != item["url"]:
+                        raise ValueError("Locked source distribution URL differs from its wheel origin")
+                    _validate_index_url(item["url"])
+                    selected_source = SdistFile(**source)
+                wheel = SourceWheelFile(**(item | {
+                    "source": selected_source,
+                    "build_requirements": tuple(tuple(pair) for pair in requirements),
+                }))
             else:
                 wheel = WheelFile(**item)
                 _validate_index_url(wheel.url)
@@ -154,6 +224,10 @@ class Lockfile:
             ):
                 raise ValueError("Invalid wheel filename or SHA256 in Evok lockfile")
             distribution = canonical_name(filename.distribution)
+            if isinstance(wheel, SourceWheelFile) and isinstance(wheel.source, SdistFile) and (
+                sdist_version(wheel.source.filename, distribution) != BitPackedVersion(filename.version)
+            ):
+                raise ValueError("Locked source and generated wheel identities differ")
             if distribution in distributions:
                 raise ValueError(f"Duplicate wheel for {distribution} in Evok lockfile")
             distributions.add(distribution)
@@ -164,22 +238,32 @@ class Lockfile:
         editables = []
         paths = set()
         for item in local:
-            if not isinstance(item, dict) or set(item) != {"name", "path", "sha256"}:
-                raise ValueError("Invalid editable project in Evok lockfile")
-            if any(not isinstance(value, str) for value in item.values()):
+            if not isinstance(item, dict):
+                raise TypeError("Invalid editable project in Evok lockfile")
+            fields = {"name", "path", "sha256"}
+            if version >= 5 and "build" in item:
+                fields.add("build")
+            external = version >= 7 and "version" in item and "build" in fields
+            if external:
+                fields.add("version")
+            if set(item) != fields or any(
+                not isinstance(value, str) for key, value in item.items() if key != "build"
+            ):
                 raise ValueError("Invalid editable project fields in Evok lockfile")
-            editable = EditableProject(**item)
+            parsed = item | {"build": EditableBuildLock.read(item["build"])} if "build" in item else item
+            editable = EditableProject(**parsed)
             path = Path(editable.path)
             if (
                 not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", editable.name)
                 or not _DIGEST.fullmatch(editable.sha256)
-                or path.is_absolute()
-                or ".." in path.parts
-                or path.as_posix() != editable.path
+                or (not external and (path.is_absolute() or ".." in path.parts))
+                or not _valid_local_path(editable.path)
                 or editable.name in distributions
                 or path in paths
             ):
                 raise ValueError("Invalid or duplicate editable project in Evok lockfile")
+            if external:
+                BitPackedVersion(editable.version)
             distributions.add(editable.name)
             paths.add(path)
             editables.append(editable)
@@ -204,7 +288,9 @@ class Lockfile:
             if isinstance(self.target, LockedTarget)
             else ResolutionTarget.current()
         )
-        inputs = InstallInputs.load(project, self.groups, context)
+        inputs = InstallInputs.load(
+            project, self.groups, context, index_url=self.index_url, recorded_editables=self.editables
+        )
         if (
             self.requires_python != inputs.project.metadata.requires_python
             or self.editables != inputs.editables
@@ -218,7 +304,14 @@ class Lockfile:
             name = canonical_name(filename.distribution)
             forbidden = inputs.index_only if wheel.direct else inputs.unclaimed_members
             local_source = wheel.source if isinstance(wheel, LocalWheelFile) else None
-            if name in forbidden or inputs.path_sources.get(name) != local_source:
+            directory = (
+                LocalDirectorySource(wheel.source.path) if isinstance(wheel, SourceWheelFile)
+                and isinstance(wheel.source, DirectoryBuildSource) else None
+            )
+            if (
+                name in forbidden or inputs.path_sources.get(name) != local_source
+                or inputs.directory_sources.get(name) != directory
+            ):
                 raise ValueError(f"evok.lock has an incompatible source for {name}; run ev lock")
         return inputs
 
@@ -231,6 +324,8 @@ class Lockfile:
     def _matches_requirements(self, inputs: InstallInputs) -> bool:
         if self.dependencies == inputs.requirements:
             return True
+        if any(editable.build is not None for editable in inputs.editables):
+            return False
 
         # Evok 0.5.0 recorded base requirements twice for each project without
         # selected groups, plus an extra copy for the root of an ungrouped workspace.
@@ -252,7 +347,7 @@ class Lockfile:
         root = environment_root(project)
         if not isinstance(project, Project):
             project = Project.load(root)
-        self._check_project(project)
+        inputs = self._check_project(project)
         self._check_host()
         host = HostTags.current()
         selected = []
@@ -267,8 +362,17 @@ class Lockfile:
                 path = wheel.source.locate(root, name)
                 wheel = replace(wheel, path=path, url=path.as_uri())
                 wheel.download(PyPISimpleClient(self.index_url))
+            elif isinstance(wheel, SourceWheelFile) and isinstance(wheel.source, DirectoryBuildSource):
+                from evok.source_build import verify_directory
+
+                name = canonical_name(filename.distribution)
+                wheel = verify_directory(wheel, inputs.directory_sources[name], root, name)
             selected.append(wheel)
-        return InstallPlan(root, self.index_url, Path(sys.executable), tuple(selected), self.editables)
+        return InstallPlan(root, self.index_url, Path(sys.executable), tuple(selected), inputs.editables)
+
+
+def _valid_local_path(path: str) -> bool:
+    return bool(path and "\x00" not in path and path == os.path.normpath(path))
 
 
 def _read_target(value, version: int) -> LockedTarget | tuple[tuple[str, str], ...]:
@@ -311,10 +415,11 @@ def plan_lock(
     """Resolve once and record the exact installable artifacts without writing a file."""
     groups = normalize_groups(groups)
     context = TargetContext(target or ResolutionTarget.current())
-    inputs = InstallInputs.load(project, groups, context)
+    selected_index = snapshot.index_url if snapshot else index_url
+    inputs = InstallInputs.load(project, groups, context, index_url=selected_index)
     plan = _resolve_install(
         inputs,
-        snapshot.index_url if snapshot else index_url,
+        selected_index,
         context,
         locked_wheels=snapshot.wheels if snapshot else None,
     )
