@@ -2,34 +2,31 @@
 
 from __future__ import annotations
 
-import fcntl
 import json
 import math
 import os
 import re
 import shutil
 import time
-from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
 from evok.environment_integrity import PREVIOUS_NAME, RECEIPT_NAME, verify
-from evok.project_files import project_mutex, replace_project_file
+from evok.filesystem import is_redirect, open_regular
+from evok.project_files import directory_lock, project_mutex, replace_project_file
+from evok.venv_paths import python_path
 
 _ENV_NAME = re.compile(r"env-[a-z0-9_]{8}")
 _IDENTITY = re.compile(r"[0-9a-f]{64}")
 
 
-@contextmanager
 def environment_lease(path: Path, *, exclusive: bool = False, wait: bool = True):
     """Keep an environment available while a cooperating process uses it."""
-    descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        flags = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
-        fcntl.flock(descriptor, flags if wait else flags | fcntl.LOCK_NB)
-        yield
-    finally:
-        os.close(descriptor)
+    return directory_lock(path, exclusive=exclusive, wait=wait, lock_file=_lease_file(path))
+
+
+def _lease_file(path: Path) -> Path:
+    return path.with_suffix(".lease")
 
 
 @dataclass(frozen=True)
@@ -51,32 +48,41 @@ class ProjectEnvironments:
         self.root = Path(root).resolve()
         self.state = self.root / ".evok"
         self.link = self.state / "venv"
-        if self.state.is_symlink():
+        if is_redirect(self.state):
             raise ValueError(f"Expected a project directory at {self.state}")
 
     def active(self) -> Path | None:
-        if not self.link.is_symlink():
+        if os.name == "nt":
+            try:
+                with os.fdopen(open_regular(self.link), "rb") as stream:
+                    target = stream.read(32).decode("ascii").removesuffix("\n")
+            except FileNotFoundError:
+                return None
+            except (OSError, UnicodeDecodeError) as error:
+                raise ValueError(f"Invalid active environment manifest at {self.link}") from error
+        elif self.link.is_symlink():
+            target = os.readlink(self.link)
+        else:
             if self.link.exists():
                 raise ValueError(f"An unmanaged environment already exists at {self.link}")
             return None
-        target = os.readlink(self.link)
         if not _ENV_NAME.fullmatch(target):
             raise ValueError(f"An unmanaged environment link exists at {self.link}")
         path = self.state / target
-        if path.is_symlink():
+        if is_redirect(path):
             raise ValueError(f"An unmanaged environment link exists at {path}")
         return path if path.is_dir() else None
 
     def _read(self, path: Path) -> InstalledEnvironment | None:
         if (
             not _ENV_NAME.fullmatch(path.name)
-            or path.is_symlink()
+            or is_redirect(path)
             or not (path / "pyvenv.cfg").is_file()
-            or not (path / "bin" / "python").is_file()
+            or not python_path(path).is_file()
         ):
             return None
         receipt = path / RECEIPT_NAME
-        if receipt.is_symlink():
+        if is_redirect(receipt):
             return None
         if not receipt.is_file():
             # Evok 0.2 installations used this directory layout without receipts.
@@ -104,7 +110,7 @@ class ProjectEnvironments:
         if path is None:
             return None
         record = path / PREVIOUS_NAME
-        if not record.is_file() or record.is_symlink():
+        if not record.is_file() or is_redirect(record):
             return None
         name = record.read_text(encoding="utf-8").strip()
         if not _ENV_NAME.fullmatch(name):
@@ -125,6 +131,9 @@ class ProjectEnvironments:
         return self._switch(path)
 
     def _switch(self, path: Path) -> Path:
+        if os.name == "nt":
+            replace_project_file(self.link, f"{path.name}\n".encode("ascii"))
+            return path
         # Relative to the link's final location so console scripts keep the actual venv path.
         activation = path / ".activate-venv"
         activation.unlink(missing_ok=True)
@@ -177,6 +186,8 @@ class ProjectEnvironments:
                         if apply:
                             shutil.rmtree(path)
                         collected.append(path)
+                    if apply and os.name == "nt":
+                        _lease_file(path).unlink(missing_ok=True)
                 except BlockingIOError:
                     continue
         return collected

@@ -10,12 +10,14 @@ Supports:
 from __future__ import annotations
 
 import ctypes
-import fcntl
 import os
 import shutil
 import sys
 import zipfile
 from pathlib import Path
+
+if sys.platform.startswith("linux"):
+    import fcntl
 
 # macOS APFS clonefile setup
 _clonefile = None

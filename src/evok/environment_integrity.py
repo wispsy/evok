@@ -9,24 +9,27 @@ import stat
 from importlib.util import source_from_cache
 from pathlib import Path, PurePosixPath
 
-from evok.filesystem import walk_paths
+from evok.filesystem import is_redirect, open_regular, walk_paths
+from evok.venv_paths import python_path, scripts_path
 
 RECEIPT_NAME = ".evok-environment.json"
 PREVIOUS_NAME = ".evok-previous"
-_ACTIVATION_SCRIPTS = {"activate", "activate.csh", "activate.fish", "Activate.ps1"}
+_ACTIVATION_SCRIPTS = {
+    "activate", "activate.csh", "activate.fish", "Activate.ps1", "activate.bat", "deactivate.bat",
+}
 
 
 def _inside(root: Path, path: Path) -> Path:
     normalized = Path(os.path.normpath(path))
     if not normalized.is_relative_to(root) or normalized.resolve(strict=True) != normalized:
         raise ValueError(f"Installed path escapes the environment or uses a symlink: {path}")
-    if not stat.S_ISREG(normalized.stat().st_mode):
+    if is_redirect(normalized) or not stat.S_ISREG(normalized.stat().st_mode):
         raise ValueError(f"Installed path is not a regular file: {path}")
     return normalized
 
 
 def _generated_bytecode(path: Path) -> bool:
-    if path.suffix != ".pyc" or path.is_symlink() or not path.is_file():
+    if path.suffix != ".pyc" or is_redirect(path) or not path.is_file():
         return False
     try:
         return Path(source_from_cache(path)).is_file()
@@ -39,6 +42,7 @@ def _layout(root: Path) -> dict:
         raise error
 
     entries = {}
+    scripts = scripts_path(root)
     for directory, directories, files in walk_paths(root, on_error=reraise):
         for name in directories:
             path = directory / name
@@ -52,19 +56,33 @@ def _layout(root: Path) -> dict:
             if directory == root and name in (RECEIPT_NAME, PREVIOUS_NAME) and stat.S_ISREG(mode):
                 continue
             value = [mode]
-            if stat.S_ISLNK(mode):
+            if is_redirect(path):
+                if os.name == "nt":
+                    raise ValueError(f"Unexpected reparse point in the environment: {path}")
                 value.append(os.readlink(path))
-            elif directory == root / "bin" and name in _ACTIVATION_SCRIPTS and stat.S_ISREG(mode):
-                with path.open("rb") as stream:
+            elif directory == scripts and stat.S_ISREG(mode) and (
+                name in _ACTIVATION_SCRIPTS or (os.name == "nt" and name in {"python.exe", "pythonw.exe"})
+            ):
+                with os.fdopen(open_regular(path), "rb") as stream:
                     value.append(hashlib.file_digest(stream, "sha256").hexdigest())
             entries[path.relative_to(root).as_posix()] = value
     return dict(sorted(entries.items()))
 
 
+def _interpreter_identity(root: Path) -> str:
+    python = python_path(root)
+    if os.name == "nt":
+        with os.fdopen(open_regular(_inside(root, python)), "rb") as stream:
+            return hashlib.file_digest(stream, "sha256").hexdigest()
+    if python.parent.resolve(strict=True) != python.parent or not python.is_symlink():
+        raise ValueError(f"Expected the virtual environment interpreter symlink at {python}")
+    return str(python.resolve(strict=True))
+
+
 def snapshot(environment: Path, records: list[PurePosixPath]) -> dict:
     """Capture the installed RECORD hashes, interpreter, and environment layout."""
     return {
-        "python": str((environment / "bin/python").resolve(strict=True)),
+        "python": _interpreter_identity(environment),
         "config": hashlib.sha256((environment / "pyvenv.cfg").read_bytes()).hexdigest(),
         "records": {
             record.as_posix(): hashlib.sha256((environment / record).read_bytes()).hexdigest()
@@ -84,12 +102,9 @@ def verify(environment: Path, manifest: object, *, require_layout: bool = False)
         return False
     try:
         config = _inside(environment, environment / "pyvenv.cfg")
-        python = environment / "bin/python"
         if (
-            python.parent.resolve(strict=True) != python.parent
-            or not python.is_symlink()
-            or str(python.resolve(strict=True)) != manifest["python"]
-            or not os.access(python, os.X_OK)
+            _interpreter_identity(environment) != manifest["python"]
+            or not os.access(python_path(environment), os.X_OK)
             or hashlib.sha256(config.read_bytes()).hexdigest() != manifest["config"]
         ):
             return False

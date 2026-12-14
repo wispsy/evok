@@ -319,6 +319,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     from evok.lockfile import locked_environment
     from evok.project import find_project
     from evok.resolver import ResolutionError
+    from evok.venv_paths import python_path, scripts_path
     from evok.workspace import Workspace
 
     script_path = Path(args.script).resolve()
@@ -333,13 +334,13 @@ def cmd_run(args: argparse.Namespace) -> int:
         )
         if project is not None:
             with locked_environment(project.root) as (_, environment):
-                scripts = environment / "bin"
+                scripts = scripts_path(environment)
                 variables = os.environ | {
                     "VIRTUAL_ENV": str(environment),
                     "PATH": str(scripts) + os.pathsep + os.environ.get("PATH", os.defpath),
                 }
                 completed = subprocess.run(
-                    [str(scripts / "python"), "-E", str(script_path), *args.args],
+                    [str(python_path(environment)), "-E", str(script_path), *args.args],
                     env=variables,
                     check=False,
                 )
@@ -392,6 +393,7 @@ def cmd_exec(args: argparse.Namespace) -> int:
 
 def cmd_install(args: argparse.Namespace) -> int:
     """Install the current project's declared dependencies into an Evok environment."""
+    import os
     import subprocess
     import zipfile
 
@@ -419,9 +421,10 @@ def cmd_install(args: argparse.Namespace) -> int:
             for editable in plan.editables:
                 print(f"  {editable.name} (editable from {editable.path})")
         else:
-            with locked_environment(args.path, update=update) as (plan, _):
+            with locked_environment(args.path, update=update) as (plan, environment):
+                location = environment if os.name == "nt" else plan.environment
                 message = (
-                    f"Environment ready at {plan.environment} with {len(plan.wheels)} wheel(s)"
+                    f"Environment ready at {location} with {len(plan.wheels)} wheel(s)"
                 )
                 if plan.editables:
                     message += f" and {len(plan.editables)} editable project(s)"

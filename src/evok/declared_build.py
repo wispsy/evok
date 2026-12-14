@@ -12,12 +12,14 @@ import sys
 import sysconfig
 import tarfile
 import tempfile
+import venv
 import zipfile
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path, PurePosixPath
 
 from evok.editable_lock import EditableBuildLock
 from evok.environment_integrity import RECEIPT_NAME
+from evok.filesystem import is_redirect, validate_windows_component
 from evok.index import (
     LocalDirectorySource,
     LocalWheelSource,
@@ -32,6 +34,7 @@ from evok.project import Project
 from evok.project_files import project_mutex
 from evok.resolver import CandidateUnavailable, InMemoryProvider, Resolver, canonical_name
 from evok.targets import ResolutionTarget, TargetContext
+from evok.venv_paths import python_path, scripts_path
 from evok.wheel_install import WheelInstallPlan, execute_wheel_install, plan_wheel_install
 from evok.workspace import Workspace, declared_sources
 
@@ -114,12 +117,12 @@ def _hook(
         ),
         encoding="utf-8",
     )
-    scripts = environment / "bin"
+    scripts = scripts_path(environment)
     variables = {key: value for key, value in os.environ.items() if not key.startswith("PYTHON")}
     inherited = variables.get("VIRTUAL_ENV")
-    excluded = {Path(sys.prefix) / "bin"} if sys.prefix != sys.base_prefix else set()
+    excluded = {scripts_path(Path(sys.prefix))} if sys.prefix != sys.base_prefix else set()
     if inherited:
-        excluded.add(Path(inherited) / "bin")
+        excluded.add(scripts_path(Path(inherited)))
     path = [
         entry
         for entry in variables.get("PATH", os.defpath).split(os.pathsep)
@@ -131,23 +134,28 @@ def _hook(
         PYTHONNOUSERSITE="1",
     )
     command = [
-        str(scripts / "python"),
+        str(python_path(environment)),
         "-I",
         str(Path(__file__).with_name("_build_worker.py").resolve()),
         str(request),
         str(result),
     ]
-    with subprocess.Popen(
-        command, cwd=project.root, env=variables, stdin=subprocess.DEVNULL, start_new_session=True
-    ) as process:
-        try:
-            status = process.wait(timeout=600)
-        except BaseException:
+    if os.name == "nt":
+        from evok._windows import wait_for_build
+
+        status = wait_for_build(command, cwd=project.root, env=variables, timeout=600)
+    else:
+        with subprocess.Popen(
+            command, cwd=project.root, env=variables, stdin=subprocess.DEVNULL, start_new_session=True
+        ) as process:
             try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            raise
+                status = process.wait(timeout=600)
+            except BaseException:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                raise
     if status:
         raise BuildError(f"{project.build_system.backend} {hook} exited with status {status}")
     try:
@@ -270,8 +278,10 @@ def _output(directory: Path, name: object, suffix: str, *, is_directory: bool = 
         or "\\" in name
     ):
         raise BuildError(f"Backend must return an output basename ending in {suffix}")
+    if os.name == "nt":
+        validate_windows_component(name)
     path = directory / name
-    if path.is_symlink() or not (path.is_dir() if is_directory else path.is_file()):
+    if is_redirect(path) or not (path.is_dir() if is_directory else path.is_file()):
         raise BuildError(f"Backend did not produce {name}")
     return path
 
@@ -502,11 +512,11 @@ def install_declared_editable(
     """Install a PEP 660 wheel into a prepared virtual environment and discard the wheel."""
     project, _, backend_path = _load_backend(directory)
     target = Path(environment).resolve()
-    python = target / "bin" / "python"
+    python = python_path(target)
     venv_config = target / "pyvenv.cfg"
     if (
         not venv_config.is_file() or not python.is_file()
-        or python.resolve() != Path(sys.executable).resolve()
+        or (os.name != "nt" and python.resolve() != Path(sys.executable).resolve())
     ):
         raise BuildError("Editable installation requires an environment for this interpreter")
     if (target / RECEIPT_NAME).exists() or (target / RECEIPT_NAME).is_symlink():
@@ -522,6 +532,15 @@ def install_declared_editable(
 
     with tempfile.TemporaryDirectory(prefix="evok-editable-hook-") as temporary:
         state = Path(temporary).resolve()
+        if os.name == "nt":
+            trusted = state / "interpreter"
+            venv.EnvBuilder().create(trusted)
+            if (
+                is_redirect(python) or is_redirect(python.parent) or is_redirect(venv_config)
+                or Path(options.get("home", "")) != Path(sys._base_executable).parent
+                or python.read_bytes() != python_path(trusted).read_bytes()
+            ):
+                raise BuildError("Editable installation requires an environment for this interpreter")
         artifact, *_ = _build(
             project,
             state / "editable",
