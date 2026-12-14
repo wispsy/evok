@@ -1,0 +1,53 @@
+name: Release qualification
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-qualification-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  installed:
+    name: ${{ matrix.runner }} (Python 3.11–3.14)
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, macos-26, windows-2025]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9
+        with:
+          version: '0.13.9'
+          enable-cache: false
+      - name: Build and test installed distributions
+        shell: bash
+        run: |
+          for python in 3.11 3.12 3.13 3.14; do
+            echo "::group::Python $python"
+            uv python install "$python"
+            candidate="release-dist/$python"
+            uv build --offline --no-sources --python "$python" packages/evok-build --out-dir "$candidate/backend"
+            uv build --offline --no-sources --python "$python" . --out-dir "$candidate/frontend"
+            run=(uv run --no-project --python "$python" python)
+            "${run[@]}" scripts/check_release.py "$candidate/backend" --distribution evok-build --tag evok-build-v0.2.0 --output "$candidate/backend.json"
+            "${run[@]}" scripts/check_release.py "$candidate/frontend" --tag v0.8.0 --output "$candidate/frontend.json"
+            "${run[@]}" scripts/qualify_build.py "$candidate/backend"
+            "${run[@]}" scripts/qualify_pip.py "$candidate/frontend" "$candidate/backend"
+            "${run[@]}" scripts/qualify.py "$candidate/frontend" --backend-directory "$candidate/backend"
+            "${run[@]}" scripts/qualify_native.py "$candidate/frontend" --backend-directory "$candidate/backend"
+            echo "::endgroup::"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: runner.os == 'Linux'
+        with:
+          name: qualified-distributions
+          path: release-dist/3.11/
+          if-no-files-found: error

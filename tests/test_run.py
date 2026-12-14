@@ -1,6 +1,7 @@
 import sys
 
 from evok.cli import main
+from evok.project_env import ProjectEnvironments
 
 
 def test_project_run_uses_installed_environment_and_propagates_exit(wheel_index, tmp_path, capfd):
@@ -25,7 +26,8 @@ def test_project_run_uses_installed_environment_and_propagates_exit(wheel_index,
     assert "evok.lock is missing" in capfd.readouterr().err
     assert main(["install", str(tmp_path), "--index-url", wheel_index.url]) == 0
     assert (tmp_path / "evok.lock").is_file()
-    active = (tmp_path / ".evok" / "venv").resolve()
+    store = ProjectEnvironments(tmp_path)
+    active = store.active()
     capfd.readouterr()
 
     wheel_index.requests.clear()
@@ -35,7 +37,7 @@ def test_project_run_uses_installed_environment_and_propagates_exit(wheel_index,
     captured = capfd.readouterr()
     assert captured.out.splitlines() == ["installed from a wheel", "['--flag', 'value']"]
     assert not wheel_index.requests
-    assert (tmp_path / ".evok" / "venv").resolve() == active
+    assert store.active() == active
 
     config.write_text(text.replace('["example-pkg"]', "[]"))
     assert main(["run", str(script)]) == 1
