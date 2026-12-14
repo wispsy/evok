@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from evok.cache import default_cache_dir
+from evok.filesystem import is_redirect, open_regular
 from evok.project_files import project_mutex
 
 _DIGEST = re.compile(r"[0-9a-f]{64}")
@@ -33,7 +34,7 @@ class ArtifactCache:
         self.directory = cache / "artifacts" / "sha256"
 
     def _check_location(self) -> None:
-        if self.directory.is_symlink() or self.directory.parent.is_symlink():
+        if is_redirect(self.directory) or is_redirect(self.directory.parent):
             raise OSError("Wheel artifact cache directory cannot be a symbolic link")
 
     def fetch(self, digest: str, *, limit: int, label: str, download: Callable[[], bytes]) -> bytes:
@@ -66,7 +67,7 @@ class ArtifactCache:
 
     def _read(self, path: Path, digest: str, limit: int) -> bytes | None:
         try:
-            handle = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            handle = open_regular(path)
         except OSError:
             return None
         with os.fdopen(handle, "rb") as stream:
@@ -78,12 +79,12 @@ class ArtifactCache:
                 return None
         try:
             os.utime(path, None, follow_symlinks=False)
-        except OSError:
+        except (OSError, NotImplementedError):
             pass
         return content
 
     def _store(self, path: Path, content: bytes) -> None:
-        if path.is_symlink():
+        if is_redirect(path):
             return
         temporary = None
         try:
@@ -103,7 +104,7 @@ class ArtifactCache:
             if not _DIGEST.fullmatch(path.stem):
                 continue
             entry = path.lstat()
-            if stat.S_ISREG(entry.st_mode):
+            if stat.S_ISREG(entry.st_mode) and not is_redirect(path):
                 results.append(CachedArtifact(path.stem, entry.st_size, entry.st_mtime))
         return sorted(results, key=lambda artifact: artifact.sha256)
 

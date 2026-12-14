@@ -20,8 +20,9 @@ selected wheel URLs and hashes to `evok.lock` after provisioning succeeds.
 from that selection without querying index listings. Execution verifies
 the downloaded wheels and their metadata against the plan. The native
 installer verifies wheel RECORD entries, plans scheme placement and launchers,
-and writes an installed RECORD after placing the files. A symlink at
-`.evok/venv` points to the active completed environment. A shared SHA256 cache
+and writes an installed RECORD after placing the files. `.evok/venv` selects
+the active completed environment through a symlink on POSIX and an atomic
+manifest on Windows. A shared SHA256 cache
 supplies verified archives across projects. Matching inputs reuse an existing
 environment after Evok checks its installed records and files. A provisioning
 failure preserves any previous lock and active environment. A transaction
@@ -46,7 +47,10 @@ same interpreter.
 `ev run` uses this import mechanism for standalone scripts. Project scripts
 run in a child interpreter provisioned from `evok.lock`. A process lease keeps
 that exact environment available while the script runs, including when another
-operation changes the active symlink.
+operation activates a different generation. POSIX locks the generation
+directory. Windows locks a companion file with shared and exclusive byte-range
+locks. Each platform resolves the venv's interpreter and scripts from its
+installation scheme.
 
 ```python
 from evok import Environment

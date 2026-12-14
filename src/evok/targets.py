@@ -73,7 +73,8 @@ class ResolutionTarget:
             platform.python_version(),
             tags.implementation,
             system,
-            platform.machine(),
+            {"amd64": "AMD64", "arm64": "ARM64", "win32": "x86"}.get(tags.machine, platform.machine())
+            if system == "windows" else platform.machine(),
             version,
             tags.free_threaded,
             tags.debug,

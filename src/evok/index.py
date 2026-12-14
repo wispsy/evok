@@ -15,6 +15,7 @@ from pathlib import Path
 from urllib.parse import unquote, urljoin, urlsplit
 
 from evok.artifact_cache import ArtifactCache
+from evok.filesystem import open_regular
 from evok.metadata import PyPISimpleClient, _validate_index_url, parse_metadata_bytes
 from evok.pep440 import BitPackedVersion
 from evok.resolver import (
@@ -206,7 +207,7 @@ class LocalWheelFile(WheelFile):
     def download(self, client: PyPISimpleClient) -> bytes:
         if self.path is None:
             raise ValueError(f"No local source path resolved for {self.filename}")
-        descriptor = os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        descriptor = open_regular(self.path)
         with os.fdopen(descriptor, "rb") as stream:
             info = os.fstat(stream.fileno())
             if not stat.S_ISREG(info.st_mode) or info.st_size > _WHEEL_LIMIT:

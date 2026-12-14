@@ -63,7 +63,9 @@ class HostTags:
     def current(cls) -> HostTags:
         machine = platform.machine().lower() if struct.calcsize("P") == 8 else ""
         version = None
-        if sys.platform == "darwin":
+        if sys.platform == "win32":
+            machine = sysconfig.get_platform().removeprefix("win-")
+        elif sys.platform == "darwin":
             release = platform.mac_ver()[0]
             if match := re.match(r"(\d+)\.(\d+)", release):
                 version = (int(match[1]), int(match[2]))
@@ -119,6 +121,11 @@ class HostTags:
     def _platform(self, tag: str) -> tuple[int, int, int, int] | None:
         if tag == "any":
             return (0, 0, 0, 0)
+        if self.system == "win32":
+            architecture = {"x86_64": "amd64", "aarch64": "arm64"}.get(self.machine, self.machine)
+            if architecture in {"amd64", "arm64"} and tag == f"win_{architecture}":
+                return (1, 0, 0, 0)
+            return None
         if self.platform_version is None:
             return None
         if self.system == "darwin" and (match := _MAC_TAG.fullmatch(tag)):

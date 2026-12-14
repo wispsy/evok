@@ -31,7 +31,7 @@ def load_project_metadata(project_dir: Path | str) -> dict[str, str | list[str]]
         "version": metadata.version if metadata.version is not None else "0.1.0",
         "description": metadata.description or "",
         "requires_python": (
-            metadata.requires_python if metadata.requires_python is not None else ">=3.12"
+            metadata.requires_python if metadata.requires_python is not None else ">=3.11"
         ),
         "dependencies": list(metadata.dependencies),
     }

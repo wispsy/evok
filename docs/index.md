@@ -3,6 +3,10 @@
 Evok (`ev`) provides programmable Python dependency resolution, project
 installation, and distribution builds.
 
+Evok and Evok Build require CPython 3.11 or newer. The
+[installation guide](../README.md#installation-and-compatibility) describes
+the supported platforms and where to get the two distributions.
+
 ## Core Features
 
 - Resolve and install compatible universal and platform wheels from PyPI or a JSON Simple index.

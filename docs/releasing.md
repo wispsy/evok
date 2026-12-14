@@ -1,77 +1,64 @@
-# Releasing Evok
+# Releasing Evok and Evok Build
 
-Evok 0.5.0 adds workspace graphs, editable local projects, dependency groups,
-and coordinated builds. Evok and Evok Build use the in-tree Evok Build backend
-through PEP 517's `backend-path`. Their source distributions carry the backend
-code needed to build a wheel offline.
+Evok and Evok Build share a repository and release independently. Evok Build
+provides the standalone PEP 517 and PEP 660 backend. Both distributions carry
+the in-tree backend in their source archives, which allows a frontend to build
+them offline through `backend-path`.
 
-Evok 0.5.1 fixes repeated base dependency declarations in standalone and
-workspace locks. Existing 0.4 and 0.5.0 locks remain usable.
+## Qualify a release candidate
 
-Evok 0.6.0 adds portable single-target locks, extras, hash-pinned direct wheels,
-dependency conflict chains, and environment verification and repair. The
-Evok-managed development matrix uses committed wheel snapshots. The installed
-artifact matrix independently verifies the build with uv and pip.
+Main pull requests run the pinned Linux source checks, installed artifact
+checks on Linux and macOS, and a focused Windows x64 job at Python 3.11.
+Nested compatibility pull requests run the focused Windows job to verify
+platform changes before integration.
 
-Evok 0.7.0 adds verified local directories, PEP 517 source dependencies,
-and locked PEP 660 editable installations. See the
-[changelog](../CHANGELOG.md) and [CLI source contracts](cli.md#local-project-directories).
+Run the [Release qualification workflow](https://github.com/wispsy/evok/actions/workflows/release-qualification.yml)
+once for the final candidate. It checks Python 3.11, 3.12, 3.13, and 3.14 on
+Linux x64, macOS arm64, and Windows x64. It uses one runner per platform.
+Each interpreter builds the frontend and backend from source, verifies their
+metadata, and installs the artifacts outside the checkout. The backend checks
+cover pip's isolated wheel, source, and editable build paths. Evok imports a
+native extension using its own installer, and the Windows checks also exercise
+console and GUI launchers, environment repair, and lock replay. On Linux and
+macOS the installed artifact suite runs all tests. Windows runs the portable
+installation and CLI tests selected by `scripts/qualify.py`.
 
-```sh
-uv build --offline --no-sources . --out-dir dist
-uv run --no-project python scripts/check_release.py dist --tag v0.7.0
-uv run --no-project python scripts/qualify.py dist
-uv run --no-project python scripts/qualify_native.py dist
-```
-
-The offline build checks that the frontend can use the self-contained sdist.
-Qualification installs each artifact outside the checkout, runs
-the behavioral suite and both installed CLI entry points, and checks
-dependency consistency. Platform and interpreter CI must pass before merging
-the release preparation. The native qualification also installs a pinned
-platform wheel through the candidate Evok CLI and imports its compiled module.
-To repeat the offline pip check from CI, build `packages/evok-build` into
-`dist-backend`, then run `python scripts/qualify_pip.py dist dist-backend`.
-
-Publish through `release.yaml`, environment `pypi`. The workflow uploads the same
-qualified files and retains SHA256/byte-size receipts. Verify actual PyPI bytes
-and install the index version before recording publication as complete.
-
-The tracked Homebrew formula preserves the previous archive identity. Update the
-actual tap through a separate PR using the verified new PyPI sdist digest. Supply
-that digest explicitly to the rendering helper, or build the exact archive;
-a future version cannot reuse the historical 0.1.0 digest. Do not use the helper's
-direct push path against protected main.
-
-## Evok Build
-
-Evok Build 0.1.1 fixes the wheel timestamp for the generated `RECORD`
-entry. Version 0.1.0 writes the current local time into that ZIP member.
-Identical sources built in different two-second ZIP timestamp intervals
-can therefore yield different wheel hashes. The installed artifact
-qualification checks the fixed timestamp on both distributions. Native
-build reproducibility for Evok 0.7 requires Evok Build 0.1.1 or later.
-
-Evok Build 0.1.1 was published from `b8e21aa`. Independent installs
-verified the [PyPI files](https://pypi.org/project/evok-build/0.1.1/#files)
-against the [release receipt](https://github.com/wispsy/evok/actions/runs/47844626780).
-Building from the published sdist produced the published wheel byte for
-byte. The controlled-clock fixture also produced identical wheels.
-
-Evok Build releases use tags such as `evok-build-v0.1.1` and the GitHub
-Actions environment `pypi-build`. The same release workflow selects the
-distribution from the tag, checks the exact artifact pair, and qualifies
-both installed builds against a separate fixture before handing the files
-to Trusted Publishing.
+To build and check both distributions locally with Python 3.11, run:
 
 ```sh
-uv build --offline --no-sources packages/evok-build --out-dir dist-backend
-python scripts/check_release.py dist-backend --distribution evok-build --tag evok-build-v0.1.1
-python scripts/qualify_build.py dist-backend
+uv build --offline --no-sources --python 3.11 packages/evok-build --out-dir dist-backend
+uv build --offline --no-sources --python 3.11 . --out-dir dist
+python3.11 scripts/check_release.py dist-backend --distribution evok-build --tag evok-build-v0.2.0 --output backend.json
+python3.11 scripts/check_release.py dist --tag v0.8.0 --output frontend.json
+python3.11 scripts/qualify_build.py dist-backend
+python3.11 scripts/qualify_pip.py dist dist-backend
+python3.11 scripts/qualify_native.py dist --backend-directory dist-backend
 ```
 
-Qualify candidate pairs with
-`python scripts/qualify.py dist --backend-directory dist-backend`. The Evok
-release workflow installs the backend from PyPI. When preparing the Evok
-0.7 Homebrew formula, supply the verified backend source artifact using
-`--backend-version` and `--backend-sha256`.
+## Publish GitHub and GitLab releases
+
+Use the same main commit for both forges. Tag the backend
+`evok-build-v0.2.0` and the frontend `v0.8.0`. Attach the corresponding
+wheel, source distribution, and checksum receipt from the qualified Linux
+Python 3.11 artifacts to each release. Publish the backend release first,
+since the frontend requires it. Verify both tags and the uploaded files on
+both forges. The Markdown documentation travels with main and the source
+archives.
+
+## Publish to PyPI
+
+When publishing to PyPI, manually dispatch the workflow in `release.yaml`
+with the verified tag. The workflow asks Trusted Publishing to publish the
+selected distribution from that tag through the `pypi-build` or `pypi`
+environment. Publish Evok Build to PyPI before publishing a frontend that
+requires it. Compare the downloaded PyPI files with the workflow receipt and
+install the index version to check the published package.
+
+Update the Homebrew tap separately using the verified PyPI source archive
+digests for both distributions. The formula tracked here records a historical
+release. The tap update belongs in its own pull request.
+
+Evok Build 0.1.1 fixed the generated wheel RECORD timestamp. The published
+[0.1.1 files](https://pypi.org/project/evok-build/0.1.1/#files) matched the
+[Trusted Publishing receipt](https://github.com/wispsy/evok/actions/runs/47844626780),
+and its source distribution reproduced the published wheel byte for byte.

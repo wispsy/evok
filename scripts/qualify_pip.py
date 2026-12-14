@@ -39,7 +39,6 @@ def main() -> None:
                     "pip",
                     "install",
                     "--no-index",
-                    "--no-build-isolation",
                     "--find-links",
                     str(args.backend_directory.resolve()),
                     str(artifact),
