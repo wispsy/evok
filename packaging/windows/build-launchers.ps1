@@ -19,7 +19,7 @@ try {
             @"
 @echo off
 call "$environment" $($arch.Value) >nul || exit /b 1
-cl.exe /nologo /W4 /WX /O1 /GS- /Zl /TC $define /Fo"$scratch\launcher.obj" "$source" /link /Brepro /NODEFAULTLIB /ENTRY:launch /SUBSYSTEM:$mode /OUT:"$executable" kernel32.lib
+cl.exe /nologo /W4 /WX /Od /GS- /Zl /TC $define /Fo"$scratch\launcher.obj" "$source" /link /Brepro /NODEFAULTLIB /ENTRY:launch /SUBSYSTEM:$mode /OUT:"$executable" kernel32.lib
 "@ | Set-Content -Encoding ascii $command
             & $command
             if ($LASTEXITCODE) { throw "Could not build $($arch.Key) $mode launcher" }
