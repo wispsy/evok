@@ -28,6 +28,15 @@ jobs:
         with:
           version: '0.13.9'
           python-version: '3.11'
+      - name: Compile the native launchers
+        if: ${{ hashFiles('packaging/windows/launcher.c') != '' }}
+        run: packaging/windows/build-launchers.ps1 -OutputDirectory $env:RUNNER_TEMP/evok-launchers
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ hashFiles('packaging/windows/launcher.c') != '' }}
+        with:
+          name: windows-launchers
+          path: ${{ runner.temp }}/evok-launchers/*.exe
+          if-no-files-found: error
       - name: Check environment lifecycle, cache, and isolated build hooks
         run: >-
           uv run --no-project --python 3.11 --with pytest==9.2.0 python -m pytest -q
