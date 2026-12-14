@@ -1,6 +1,5 @@
 import json
 import os
-import sys
 import venv
 
 import pytest
@@ -41,18 +40,18 @@ def test_environment_commands_pin_active_previous_and_leased_environments(tmp_pa
     assert {env.name for env in store.installed()} == {"env-bbbbbbbb", "env-cccccccc"}
 
 
-@pytest.mark.skipif(os.name == "nt", reason="Legacy POSIX activation used a directory symlink")
-def test_legacy_environment_is_inspectable_and_unmanaged_links_are_rejected(tmp_path):
+def test_legacy_environment_is_inspectable_and_unmanaged_activation_is_rejected(tmp_path):
     store = ProjectEnvironments(tmp_path)
     legacy = store.state / "env-aaaaaaaa"
-    (legacy / "bin").mkdir(parents=True)
-    (legacy / "bin" / "python").symlink_to(sys.executable)
-    (legacy / "pyvenv.cfg").touch()
-    store.link.symlink_to(legacy.name, target_is_directory=True)
+    venv.EnvBuilder(symlinks=os.name != "nt").create(legacy)
+    store._switch(legacy)
     assert store.active() == legacy
     assert store.installed()[0].identity is None
     store.link.unlink()
-    store.link.symlink_to(tmp_path, target_is_directory=True)
+    if os.name == "nt":
+        store.link.write_text("unmanaged\n", encoding="ascii")
+    else:
+        store.link.symlink_to(tmp_path, target_is_directory=True)
     with pytest.raises(ValueError, match="unmanaged"):
         store.collect(apply=True)
 

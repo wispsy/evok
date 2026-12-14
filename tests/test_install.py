@@ -143,11 +143,7 @@ def test_sync_recovers_an_interrupted_lock_and_activation(
     assert not (store.state / ".evok-install-transaction.json").exists()
 
 
-@pytest.mark.parametrize("drift", [
-    "added file",
-    pytest.param("mode", marks=pytest.mark.skipif(os.name == "nt", reason="POSIX executable mode")),
-    "interpreter",
-])
+@pytest.mark.parametrize("drift", ["added file", "mode", "interpreter"])
 def test_verify_rejects_unrecorded_environment_changes(wheel_index, tmp_path, capsys, drift):
     wheel_index.add("example-pkg", "1.0")
     config = tmp_path / "pyproject.toml"
@@ -164,8 +160,8 @@ def test_verify_rejects_unrecorded_environment_changes(wheel_index, tmp_path, ca
         changed = _library(old) / "additional.pth"
         changed.write_text("# Unrecorded path file\n")
     elif drift == "mode":
-        changed = scripts / "example-pkg"
-        changed.chmod(0o644)
+        changed = scripts / ("example-pkg.exe" if os.name == "nt" else "example-pkg")
+        changed.chmod(0o444 if os.name == "nt" else 0o644)
     elif os.name == "nt":
         changed = python_path(old)
         changed.write_bytes(b"changed interpreter")
@@ -188,6 +184,8 @@ def test_verify_rejects_unrecorded_environment_changes(wheel_index, tmp_path, ca
     config.write_text('[project]\nname="consumer"\ndependencies=[]\n')
     assert main(verify) == 1
     assert "stale" in capsys.readouterr().err
+    if drift == "mode" and os.name == "nt":
+        changed.chmod(0o755)
 
 
 def test_sync_upgrades_layout_receipts_without_deleting_the_previous_environment(tmp_path):
