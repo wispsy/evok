@@ -41,6 +41,7 @@ source-include = [
     "tests/*.py",
     "scripts/*.py",
     "packaging/homebrew/Formula/*.rb",
+    "packaging/windows/*",
     "docs/*.md",
     "CHANGELOG.md",
     "IMPLEMENTATION_PLAN.md",

@@ -29,10 +29,10 @@ jobs:
           version: '0.13.9'
           python-version: '3.11'
       - name: Compile the native launchers
-        if: ${{ hashFiles('packaging/windows/launcher.c') != '' }}
+        if: ${{ hashFiles('packaging/windows/launcher.c') != '' && hashFiles('src/evok/_launchers/*.exe') == '' }}
         run: packaging/windows/build-launchers.ps1 -OutputDirectory $env:RUNNER_TEMP/evok-launchers
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: ${{ hashFiles('packaging/windows/launcher.c') != '' }}
+        if: ${{ hashFiles('packaging/windows/launcher.c') != '' && hashFiles('src/evok/_launchers/*.exe') == '' }}
         with:
           name: windows-launchers
           path: ${{ runner.temp }}/evok-launchers/*.exe
@@ -42,3 +42,16 @@ jobs:
           uv run --no-project --python 3.11 --with pytest==9.2.0 python -m pytest -q
           tests/test_project_env.py tests/test_artifact_cache.py
           tests/test_declared_build.py::test_declared_build_extends_isolated_requirements_and_validates_metadata
+      - name: Exercise console and GUI launchers
+        if: ${{ hashFiles('src/evok/_launchers/*.exe') != '' }}
+        run: >-
+          uv run --no-project --python 3.11 --with pytest==9.2.0 python -m pytest -q
+          tests/test_wheel_tags.py tests/test_wheel_install.py
+      - name: Install and import a native Windows wheel
+        if: ${{ hashFiles('src/evok/_launchers/*.exe') != '' }}
+        run: |
+          uv build --wheel --offline --no-sources --python 3.11 packages/evok-build --out-dir dist-backend
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          uv build --wheel --offline --no-sources --python 3.11 . --out-dir dist
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          uv run --no-project --python 3.11 python scripts/qualify_native.py dist --backend-directory dist-backend
