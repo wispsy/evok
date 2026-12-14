@@ -56,3 +56,9 @@ jobs:
           uv build --wheel --offline --no-sources --python 3.11 . --out-dir dist
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           uv run --no-project --python 3.11 python scripts/qualify_native.py dist --backend-directory dist-backend
+      - name: Qualify the Windows release candidate outside the checkout
+        if: startsWith(github.head_ref, 'release/')
+        run: |
+          uv build --sdist --offline --no-sources --python 3.11 . --out-dir dist
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          uv run --no-project --python 3.11 python scripts/qualify.py dist --backend-directory dist-backend

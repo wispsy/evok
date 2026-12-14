@@ -53,11 +53,11 @@ def test_project_run_provisions_from_lock_if_environment_is_missing(wheel_index,
     script.write_text("from example_pkg import main\nmain()\n")
     assert main(["lock", str(tmp_path), "--index-url", wheel_index.url]) == 0
     capfd.readouterr()
-    assert not (tmp_path / ".evok").exists()
+    assert ProjectEnvironments(tmp_path).active() is None
 
     wheel_index.requests.clear()
     assert main(["run", str(script)]) == 0
-    assert capfd.readouterr().out == "installed from a wheel\n"
+    assert capfd.readouterr().out.splitlines() == ["installed from a wheel"]
     assert wheel_index.requests == [wheel]
 
 
@@ -92,9 +92,9 @@ def test_exec_runs_installed_tools_and_keeps_the_caller_directory(
     )
     monkeypatch.setenv("PYTHONHOME", str(tmp_path / "missing"))
     assert main(["exec", "example-pkg", "--flag"]) == 0
-    assert capfd.readouterr().out == "installed from a wheel\n"
+    assert capfd.readouterr().out.splitlines() == ["installed from a wheel"]
     assert main(["exec", "-m", "show_args", "--flag", "two words"]) == 7
-    assert capfd.readouterr().out == "examples ['--flag', 'two words']\n"
+    assert capfd.readouterr().out.splitlines() == ["examples ['--flag', 'two words']"]
 
     monkeypatch.chdir(tmp_path.parent)
     assert main(["exec", "--project", str(tmp_path), "example-pkg"]) == 0
