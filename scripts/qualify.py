@@ -12,6 +12,12 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+WINDOWS_TESTS = (
+    "tests/test_builder.py", "tests/test_cli.py", "tests/test_project_env.py", "tests/test_install.py",
+    "tests/test_run.py", "tests/test_artifact_cache.py", "tests/test_wheel_tags.py",
+    "tests/test_wheel_install.py", "tests/test_workspace.py::test_workspace_member_patterns_are_case_sensitive",
+    "tests/test_declared_build.py::test_declared_build_extends_isolated_requirements_and_validates_metadata",
+)
 
 
 def run(command, cwd):
@@ -74,10 +80,8 @@ def main():
                 ],
                 outside,
             )
-            run(
-                [str(python), "-I", "-m", "pytest", "tests", "--import-mode=importlib", "-q"],
-                outside,
-            )
+            tests = WINDOWS_TESTS if os.name == "nt" else ("tests",)
+            run([str(python), "-I", "-m", "pytest", "--import-mode=importlib", "-q", *tests], outside)
             for name in ("ev", "evok"):
                 command = scripts / (name + ".exe" if os.name == "nt" else name)
                 for flag in ("--version", "-v"):

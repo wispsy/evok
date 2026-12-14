@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.8.0
+
+- Run Evok and the standalone Evok Build 0.2 backend on Python 3.11+.
+- Resolve and install Windows x64 wheels and generate native console and GUI
+  entry points. Windows ARM64 wheel tags and launchers are available for
+  qualification on native ARM64 hardware.
+- Support Windows project environments with an atomic active-generation
+  manifest, shared leases, integrity checks, rollback, and isolated build jobs.
+- Qualify the standalone backend with pip through wheel, sdist, and editable
+  installs. Project packages continue to declare their own Python requirements.
+
 ## 0.7.0
 
 - Lock local project directories as verified wheels or live PEP 660

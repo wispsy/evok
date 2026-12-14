@@ -13,7 +13,8 @@ def test_cli_init_and_scan(tmp_path: Path, capsys) -> None:
     assert rc == 0
     project = tomllib.loads((proj_dir / "pyproject.toml").read_text())
     assert project["build-system"]["build-backend"] == "evok_build.backend"
-    assert project["build-system"]["requires"] == ["evok-build>=0.1.0,<0.2.0"]
+    assert project["project"]["requires-python"] == ">=3.11"
+    assert project["build-system"]["requires"] == ["evok-build>=0.2.0,<0.3.0"]
     assert (proj_dir / "src" / "cli_proj" / "__init__.py").exists()
 
     # Add code with unused and missing deps

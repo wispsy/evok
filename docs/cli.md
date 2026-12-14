@@ -143,7 +143,7 @@ An unsuccessful replacement preserves the prior environment and lock.
 ### Install and run within a workspace
 
 `ev lock`, `ev install`, `ev sync`, and `ev env` share the workspace root's
-`evok.lock` and `.evok/venv`. Source claims apply across the shared
+`evok.lock` and active environment. Source claims apply across the shared
 environment, including transitive dependencies. A workspace claim resolves
 only the selected editable and cannot also use a direct wheel. An index
 claim resolves only from the configured index. Locks record normalized names,
@@ -185,7 +185,7 @@ declares `evok.builder`, use this build-system table for standard frontends.
 
 ```toml
 [build-system]
-requires = ["evok-build>=0.1.0,<0.2.0"]
+requires = ["evok-build>=0.2.0,<0.3.0"]
 build-backend = "evok_build.backend"
 ```
 
@@ -344,14 +344,14 @@ chains that introduced them.
 ### `ev install [directory]`
 
 Install the project's static `[project].dependencies` and their transitive
-dependencies into `.evok/venv` on Linux or macOS. The same wheel restrictions
+dependencies into an isolated environment on Linux, macOS, or Windows. The same wheel restrictions
 and `--index-url` option apply. `--dry-run` prints the wheel filenames and
 SHA256 hashes without creating an environment.
 
 ```bash
 ev install --dry-run
 ev install
-.evok/venv/bin/python -c 'import rich'
+ev env verify
 ```
 
 Evok verifies each wheel and installs it with its native wheel installer. It
@@ -360,6 +360,12 @@ installed files. The selected environment becomes active only after
 installation succeeds. An identical plan reuses a completed environment after
 checking its installed records and files. Evok provisions a replacement if it
 finds missing or changed files.
+
+On Linux and macOS, `.evok/venv` is a directory symlink to the active generation.
+On Windows, `.evok/venv` is a small manifest. `ev env inspect` prints the actual
+environment path. Use `ev run script.py` or `ev exec -m module` on any platform.
+On Windows, console and GUI entry points are native executables in `Scripts`.
+Use `ev exec command` to run a console entry point from the active lock.
 Changed interpreter or wheel inputs create a separate environment under `.evok`.
 The command resolves project dependencies from the index and provisions the
 environment before writing `evok.lock` and activating the environment. If

@@ -6,7 +6,8 @@ PEP 660 editable installs keep imports attached to the source tree.
 Evok Build's own wheel and source distribution build using the backend in
 `src/` with an empty PEP 517 build requirement list.
 The backend requires Python 3.11+ and has zero runtime dependencies. The project
-being built declares its own Python requirement independently.
+being built declares its own Python requirement independently. The wheel,
+sdist, and editable build hooks support Linux, macOS, and Windows x64.
 
 ```toml
 [build-system]
