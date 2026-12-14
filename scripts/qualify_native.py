@@ -18,11 +18,12 @@ dependencies = ["markupsafe==3.0.4"]
 PROBE = """from importlib.metadata import distribution
 from importlib.util import find_spec
 from pathlib import Path
+import os
 
 import markupsafe._speedups
 
 extension = Path(markupsafe._speedups.__file__)
-assert extension.suffix == ".so", extension
+assert extension.suffix == (".pyd" if os.name == "nt" else ".so"), extension
 assert distribution("markupsafe").read_text("INSTALLER") == "evok\\n"
 assert find_spec("pip") is None
 print(extension.name)
@@ -42,9 +43,10 @@ def main():
         os.environ["EVOK_CACHE_DIR"] = str(root / "artifact-cache")
         environment = root / "tool"
         run(["uv", "venv", str(environment), "--python", sys.executable], root)
-        scripts = environment / "bin"
+        scripts = environment / ("Scripts" if os.name == "nt" else "bin")
+        extension = ".exe" if os.name == "nt" else ""
         run(
-            ["uv", "pip", "install", "--python", str(scripts / "python"), str(wheels[0]),
+            ["uv", "pip", "install", "--python", str(scripts / ("python" + extension)), str(wheels[0]),
              *backend_wheels(args.backend_directory)],
             root,
         )
@@ -54,7 +56,7 @@ def main():
         (project / "pyproject.toml").write_text(PROJECT, encoding="utf-8")
         probe = project / "probe.py"
         probe.write_text(PROBE, encoding="utf-8")
-        ev = str(scripts / "ev")
+        ev = str(scripts / ("ev" + extension))
         run([ev, "install", str(project)], root)
         lock = json.loads((project / "evok.lock").read_text(encoding="utf-8"))
         (artifact,) = lock["wheels"]
@@ -62,6 +64,7 @@ def main():
             "-any.whl"
         )
         run([ev, "run", str(probe)], root)
+        run([ev, "env", "verify", "--project", str(project)], root)
         print(json.dumps({"platform": sys.platform, "wheel": artifact["filename"]}), flush=True)
 
 

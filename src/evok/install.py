@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import sys
 import tempfile
@@ -418,8 +419,8 @@ def execute_install(plan: InstallPlan) -> Path:
     """Reuse a completed environment or install the verified wheels offline."""
     store = ProjectEnvironments(plan.project_root)
     with project_mutex(store.root):
-        store._activate(_provision(plan, store))
-    return plan.environment
+        environment = store._activate(_provision(plan, store))
+    return environment if os.name == "nt" else plan.environment
 
 
 def _provision(plan: InstallPlan, store: ProjectEnvironments) -> Path:
@@ -443,7 +444,7 @@ def _provision(plan: InstallPlan, store: ProjectEnvironments) -> Path:
         pass
     environment = Path(tempfile.mkdtemp(prefix="env-", dir=state))
     try:
-        venv.EnvBuilder(symlinks=True).create(environment)
+        venv.EnvBuilder(symlinks=os.name != "nt").create(environment)
         records = []
         for wheel in plan.wheels:
             content = wheel.download(client)

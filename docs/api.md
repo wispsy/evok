@@ -152,8 +152,9 @@ print(execute_install(plan))
 ```
 
 The plan specifies the wheels chosen for the current interpreter.
-`execute_install()` verifies the artifact bytes and switches `.evok/venv` to
-the completed environment once installation succeeds.
+`execute_install()` verifies the artifact bytes and activates the completed
+environment once installation succeeds. It returns the `.evok/venv` symlink on
+POSIX and the active generation's directory on Windows.
 
 `evok.lockfile.plan_lock()` resolves an immutable `Lockfile`. Pass an explicit
 `evok.targets.ResolutionTarget` to resolve for a different interpreter or platform.

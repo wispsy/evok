@@ -1,4 +1,4 @@
-"""Inspect and install verified wheel payloads into a POSIX virtual environment."""
+"""Inspect and install verified wheel payloads into a virtual environment."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ import hashlib
 import io
 import json
 import os
+import posixpath
 import re
 import shlex
 import stat
@@ -18,12 +19,15 @@ import unicodedata
 import zipfile
 from dataclasses import dataclass
 from email.parser import BytesParser
+from importlib.resources import files as resources
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
 
+from evok.filesystem import is_redirect, validate_windows_component
 from evok.metadata import _validate_index_url, parse_metadata_bytes
 from evok.pep440 import BitPackedVersion
 from evok.resolver import canonical_name
+from evok.venv_paths import python_path
 from evok.wheel_tags import HostTags, WheelName
 
 _MAX_EXPANDED = 512 * 1024**2
@@ -55,6 +59,9 @@ def _parts(path: str) -> tuple[str, ...]:
     parts = tuple(path.split("/"))
     if any(part in {"", ".", ".."} or any(char in part for char in "\\\0\r\n:") for part in parts):
         raise ValueError(f"Invalid wheel path: {path!r}")
+    if os.name == "nt":
+        for part in parts:
+            validate_windows_component(part)
     return parts
 
 
@@ -144,7 +151,27 @@ def _launcher(python: Path) -> bytes:
     return f"#!/bin/sh\n'''exec' {shlex.quote(path)} \"$0\" \"$@\"\n' '''\n".encode()
 
 
-def _entry_scripts(archive, dist_info, schemes, launcher):
+def _python_script(environment, target, source, body, *, gui):
+    if os.name != "nt":
+        return WheelInstallFile(target, source, True, _launcher(python_path(environment)) + body)
+    architecture = sysconfig.get_platform().removeprefix("win-")
+    if architecture not in {"amd64", "arm64"}:
+        raise ValueError(f"No native entry point launcher for Windows Python on {architecture}")
+    mode = "windows" if gui else "console"
+    stub = resources("evok").joinpath("_launchers", f"{architecture}-{mode}.exe").read_bytes()
+    executable = io.BytesIO(stub)
+    executable.seek(0, io.SEEK_END)
+    with zipfile.ZipFile(executable, "w") as script:
+        script.writestr(zipfile.ZipInfo("__main__.py"), body)
+    name = target.name
+    if source and target.suffix.lower() in {".py", ".pyw"}:
+        name = target.stem
+    if not name.lower().endswith(".exe"):
+        name += ".exe"
+    return WheelInstallFile(target.with_name(name), source, True, executable.getvalue())
+
+
+def _entry_scripts(archive, dist_info, schemes, environment):
     source = dist_info + "/entry_points.txt"
     if source not in archive.namelist():
         return
@@ -170,22 +197,28 @@ def _entry_scripts(archive, dist_info, schemes, launcher):
                 f"for name in {attributes!r}:\n    entry = getattr(entry, name)\n"
                 "sys.exit(entry())\n"
             ).encode()
-            yield WheelInstallFile(schemes["scripts"] / name, None, True, launcher + body)
+            yield _python_script(
+                environment, schemes["scripts"] / name, None, body, gui=group == "gui_scripts"
+            )
 
 
 def _destinations(files, record):
     def key(path):
         text = path.as_posix()
-        return unicodedata.normalize("NFC", text).casefold() if sys.platform == "darwin" else text
+        if sys.platform == "darwin":
+            return unicodedata.normalize("NFC", text).casefold()
+        return text.casefold() if os.name == "nt" else text
 
     destinations = [item.destination for item in files] + [record]
     names = {key(path) for path in destinations}
     if len(names) != len(destinations):
         raise ValueError("Wheel installation paths collide")
     directories = set()
+    spellings = {}
     for path in destinations:
         _parts(path.as_posix())
-        if path.parts[0].startswith(".evok-") or path.parts[0] == ".activate-venv":
+        top = key(PurePosixPath(path.parts[0]))
+        if top.startswith(".evok-") or top in {".activate-venv", ".evok"}:
             raise ValueError(f"Wheel destination is reserved: {path}")
         for parent in path.parents:
             if parent == PurePosixPath("."):
@@ -194,6 +227,8 @@ def _destinations(files, record):
                 raise ValueError(
                     f"Wheel installation path is both a directory and a file: {parent}"
                 )
+            if os.name == "nt" and spellings.setdefault(key(parent), parent) != parent:
+                raise ValueError(f"Wheel installation directories collide: {parent}")
             directories.add(parent)
     return destinations, sorted(directories, key=lambda path: (len(path.parts), path))
 
@@ -229,7 +264,6 @@ def plan_wheel_install(
     digest = hashlib.sha256(content).hexdigest()
     root = Path(environment).resolve()
     schemes = _schemes(root, name)
-    launcher = _launcher(root / schemes["scripts"] / "python")
     with zipfile.ZipFile(io.BytesIO(content)) as archive:
         entries = _archive_files(archive)
         dist_infos = {
@@ -271,7 +305,6 @@ def plan_wheel_install(
                 continue
             first, *parts = _parts(path)
             executable = bool(info.external_attr >> 16 & 0o111)
-            generated = None
             if first.endswith(".data"):
                 if first != stem + ".data" or len(parts) < 2 or parts[0] not in schemes:
                     raise ValueError(f"Unsupported wheel data destination: {path}")
@@ -281,14 +314,18 @@ def plan_wheel_install(
                     executable = True
                     with archive.open(info) as script:
                         first_line = script.readline(16)
-                        if first_line.rstrip(b"\r\n") in {b"#!python", b"#!pythonw"}:
+                        shebang = first_line.rstrip(b"\r\n")
+                        if shebang in {b"#!python", b"#!pythonw"}:
                             if info.file_size > _MAX_CONTROL:
                                 raise ValueError(f"Wheel script exceeds the rewrite limit: {path}")
-                            generated = launcher + script.read()
+                            files.append(_python_script(
+                                root, target, path, script.read(), gui=shebang == b"#!pythonw"
+                            ))
+                            continue
             else:
                 target = library / path
-            files.append(WheelInstallFile(target, path, executable, generated))
-        files.extend(_entry_scripts(archive, dist_info, schemes, launcher))
+            files.append(WheelInstallFile(target, path, executable))
+        files.extend(_entry_scripts(archive, dist_info, schemes, root))
         files.append(WheelInstallFile(library / dist_info / "INSTALLER", None, generated=b"evok\n"))
         provenance = None
         if origin is not None:
@@ -320,11 +357,16 @@ def execute_wheel_install(plan: WheelInstallPlan, content: bytes) -> None:
     destinations, directories = _destinations(plan.files, plan.record)
     for path in directories:
         directory = plan.environment / path
-        if directory.is_symlink() or (directory.exists() and not directory.is_dir()):
+        if is_redirect(directory) or (directory.exists() and not directory.is_dir()):
             raise ValueError(f"Wheel cannot use existing directory path: {directory}")
+        if (
+            os.name == "nt" and directory.exists()
+            and directory.resolve().name.casefold() != directory.name.casefold()
+        ):
+            raise ValueError(f"Wheel cannot use an aliased directory path: {directory}")
     for path in destinations:
         target = plan.environment / path
-        if target.exists() or target.is_symlink():
+        if target.exists() or is_redirect(target):
             raise ValueError(f"Wheel would overwrite an existing file: {target}")
     created = []
     written = []
@@ -355,7 +397,7 @@ def execute_wheel_install(plan: WheelInstallPlan, content: bytes) -> None:
                     target.chmod(0o755)
                 rows.append(
                     (
-                        os.path.relpath(item.destination, plan.library),
+                        posixpath.relpath(item.destination, plan.library),
                         "sha256=" + _encoded_hash(digest.digest()),
                         str(size),
                     )
@@ -365,7 +407,7 @@ def execute_wheel_install(plan: WheelInstallPlan, content: bytes) -> None:
             written.append(record)
             writer = csv.writer(stream, lineterminator="\n")
             writer.writerows(sorted(rows))
-            writer.writerow((os.path.relpath(plan.record, plan.library), "", ""))
+            writer.writerow((posixpath.relpath(plan.record, plan.library), "", ""))
     except BaseException:
         for target in reversed(written):
             target.unlink(missing_ok=True)

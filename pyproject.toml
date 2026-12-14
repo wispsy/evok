@@ -1,6 +1,6 @@
 [project]
 name = "evok"
-version = "0.7.0"
+version = "0.8.0"
 description = "Programmable Python package management and builds"
 readme = "README.md"
 license = "MIT"
@@ -8,8 +8,8 @@ license-files = ["LICENSE"]
 authors = [
     { name = "ellainng", email = "299958882+ellainng@users.noreply.github.com" }
 ]
-requires-python = ">=3.12"
-dependencies = ["evok-build>=0.1.1,<0.2.0"]
+requires-python = ">=3.11"
+dependencies = ["evok-build>=0.2.0,<0.3.0"]
 
 [project.scripts]
 ev = "evok.cli:main"
@@ -30,7 +30,7 @@ quality = ["peaches==0.6.0"]
 
 [tool.ruff]
 line-length = 100
-target-version = "py312"
+target-version = "py311"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -41,6 +41,7 @@ source-include = [
     "tests/*.py",
     "scripts/*.py",
     "packaging/homebrew/Formula/*.rb",
+    "packaging/windows/*",
     "docs/*.md",
     "CHANGELOG.md",
     "IMPLEMENTATION_PLAN.md",

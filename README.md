@@ -1,7 +1,7 @@
 # Evok (`ev`)
 
 [![CI](https://github.com/wispsy/evok/actions/workflows/ci.yml/badge.svg)](https://github.com/wispsy/evok/actions/workflows/ci.yml)
-[![Python Version](https://img.shields.io/badge/python-3.12%2B-blue.svg)](https://python.org)
+[![Python Version](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://python.org)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 > **Programmable Python package management and builds.**
@@ -17,7 +17,7 @@ source distributions, and locked editable installs.
 ## Key Highlights
 
 - **Package Index Resolution**: Selects compatible wheels from the JSON Simple API, including transitive dependencies.
-- **Project Installation**: Inspect exact wheel hashes with `ev install --dry-run`, then install into `.evok/venv`.
+- **Project Installation**: Inspect exact wheel hashes with `ev install --dry-run`, then install into an isolated project environment.
 - **Workspaces**: Use a shared lock and environment for editable local projects, select dependency groups, and build in dependency order.
 - **In-Process Import Hooks**: Load modules from selected directories with scoped `sys.meta_path` hooks.
 - **AST Dependency Scanner**: Compare static imports with declared dependencies.
@@ -27,11 +27,25 @@ source distributions, and locked editable installs.
 
 ## Quickstart
 
-### Installation
+### Installation and compatibility
 
-Evok offers multiple installation channels: Homebrew tap, PyPI (`uv`/`pip`), or source.
+Evok 0.8 and Evok Build 0.2 run on CPython 3.11+. Release qualification covers
+Linux x64, macOS arm64, and Windows x64 on Python 3.11 through 3.14.
+The backend can be used with pip, uv, or any PEP 517 frontend. Evok depends on
+the first-party backend. Neither distribution requires third-party Python
+packages at runtime. A project declares its own interpreter requirement.
 
-#### Option 1: Homebrew Tap (`wispsy/homebrew-tap`)
+The [GitHub releases](https://github.com/wispsy/evok/releases) and
+[GitLab releases](https://gitlab.com/wispsy/evok/-/releases) provide wheels
+and source archives for these versions. To install from downloaded release
+wheels, pass both files to pip from the directory where you saved them.
+
+```sh
+python -m pip install evok_build-0.2.0-py3-none-any.whl evok-0.8.0-py3-none-any.whl
+ev --version
+```
+
+#### Homebrew
 
 Install Evok via the official [Wispsy Homebrew tap](https://github.com/wispsy/homebrew-tap):
 
@@ -43,12 +57,10 @@ brew tap wispsy/tap
 brew install evok
 ```
 
-#### Option 2: PyPI (`uv` / `pip`)
+#### PyPI
 
-Evok runs on Python 3.12+ on Linux and macOS. Both distributions build with
-the checked-in Evok Build backend. Evok installs project wheels with its native installer.
-See [release qualification](docs/releasing.md)
-for the artifact checks.
+These commands install the latest version available on PyPI. See the
+[release guide](docs/releasing.md) for distribution and qualification details.
 
 ```bash
 # Using uv (recommended)
@@ -60,18 +72,27 @@ uv pip install evok
 pip install evok
 ```
 
-#### Option 3: Source checkout
+#### Source checkout
 
-From the repository root, use Python 3.12–3.14 to bootstrap both packages as
+From the repository root, use Python 3.11–3.14 to bootstrap both packages as
 editable workspace projects and install the development tools.
 
 ```sh
-PYTHONPATH=src:packages/evok-build/src python3 -m evok install --group dev
-.evok/venv/bin/ev sync
-.evok/venv/bin/ruff check .
-.evok/venv/bin/python -m pytest --cov=evok
-.evok/venv/bin/ev workspace graph --build
-.evok/venv/bin/ev build --workspace
+export PYTHONPATH=src:packages/evok-build/src
+python3 -m evok install --group dev
+python3 -m evok sync
+python3 -m evok exec ruff check .
+python3 -m evok exec -m pytest --cov=evok
+python3 -m evok build --workspace
+```
+
+```powershell
+$env:PYTHONPATH = 'src;packages/evok-build/src'
+python -m evok install --group dev
+python -m evok sync
+python -m evok exec ruff check .
+python -m evok exec -m pytest tests/test_install.py tests/test_run.py tests/test_wheel_install.py
+python -m evok build --workspace
 ```
 
 Linux x86-64 CI uses the pinned external wheels under `.github/locks/`.
@@ -154,6 +175,7 @@ with Environment.ephemeral(graph) as env:
 ## Documentation
 
 - [System Architecture](docs/architecture.md)
+- [Release qualification](docs/releasing.md)
 - [CLI Reference](docs/cli.md)
 - [Python API Reference](docs/api.md)
 - [Native installer benchmarks](docs/benchmarks.md)

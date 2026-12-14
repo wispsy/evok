@@ -47,7 +47,10 @@ def test_declared_build_extends_isolated_requirements_and_validates_metadata(
         project,
         """
 import importlib.util
+import shutil
 import subprocess
+import sys
+from pathlib import Path
 from evok_build.backend import build_wheel as native_wheel, build_sdist as native_sdist
 from evok_build.backend import prepare_metadata_for_build_wheel
 
@@ -61,7 +64,9 @@ def get_requires_for_build_wheel(config_settings=None):
 
 def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
     assert metadata_directory is not None
-    subprocess.run(["python", "-c", "import build_addon"], check=True)
+    python = shutil.which("python")
+    assert Path(python).parent == Path(sys.executable).parent
+    subprocess.run([python, "-c", "import build_addon"], check=True)
     return native_wheel(wheel_directory, config_settings, metadata_directory)
 
 def build_sdist(sdist_directory, config_settings=None):
@@ -178,7 +183,7 @@ def prepare_metadata_for_build_wheel(metadata_directory, config_settings=None):
     manifest = Path("pyproject.toml")
     manifest.write_text(manifest.read_text().replace(
         'version = "1.0"', 'version = "1.0"\\n'
-        'dependencies = ["runtime; python_version >= \\'3.12\\'"]'
+        'dependencies = ["runtime; python_version >= \\'3.11\\'"]'
     ))
     return native_metadata(metadata_directory, config_settings)
 

@@ -1,5 +1,6 @@
 from evok.index import PyPIProvider
 from evok.resolver import Resolver
+from evok.targets import ResolutionTarget
 from evok.wheel_tags import HostTags, WheelName
 
 
@@ -25,6 +26,16 @@ def test_macos_architecture_and_compressed_tags():
     name = WheelName.parse("example-1.0-py2.py3-none-any.whl")
     assert mac.preference(name.tags) == (1, 14, 0, 0, 0, 0)
     assert WheelName.parse("../example-1.0-py3-none-any.whl") is None
+
+
+def test_windows_tags_use_the_targets_interpreter_architecture():
+    x64 = ResolutionTarget("3.11", "cpython", "windows", "AMD64").tags
+    arm = ResolutionTarget("3.11", "cpython", "windows", "ARM64").tags
+    native = ("cp311", "cp311", "win_amd64")
+    assert x64.preference((native,)) > x64.preference((("cp38", "abi3", "win_amd64"),))
+    assert arm.preference((native,)) is None
+    assert arm.preference((("cp311", "cp311", "win_arm64"),)) is not None
+    assert x64.preference((("cp311", "cp311", "win32"),)) is None
 
 
 def test_index_prefers_compatible_native_wheel_for_same_version(wheel_index):

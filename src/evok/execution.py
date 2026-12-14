@@ -7,8 +7,10 @@ import subprocess
 from collections.abc import Sequence
 from pathlib import Path
 
+from evok.filesystem import validate_windows_component
 from evok.lockfile import locked_environment
 from evok.project import find_project
+from evok.venv_paths import python_path, scripts_path
 from evok.workspace import Workspace
 
 
@@ -31,8 +33,12 @@ def run_project_command(
         raise ValueError(f"No Evok project found for {directory}")
 
     with locked_environment(selected.root) as (_, environment):
-        scripts = environment / "bin"
-        executable = scripts / ("python" if module else target)
+        scripts = scripts_path(environment)
+        if os.name == "nt" and not module:
+            validate_windows_component(target)
+            if not target.lower().endswith(".exe"):
+                target += ".exe"
+        executable = python_path(environment) if module else scripts / target
         if not module and not (executable.is_file() and os.access(executable, os.X_OK)):
             raise ValueError(f"Command {target!r} is unavailable in the locked environment")
         command = [str(executable)]

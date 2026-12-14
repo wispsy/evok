@@ -170,7 +170,7 @@ name = "example"
 version = "1"
 
 [tool.uv.build-backend]
-source-include = ["docs/**"]
+source-include = ["docs/**", "typed/*.TXT"]
 source-exclude = ["/docs/private/**"]
 wheel-exclude = ["notes.txt"]
 default-excludes = false
@@ -184,6 +184,8 @@ data = { scripts = "bin" }
         "docs/guide.md",
         "docs/private/guide.md",
         "docs/nested/guide.md",
+        "typed/notes.txt",
+        "typed/guide.TXT",
         "bin/example",
     ):
         path = tmp_path / name
@@ -202,6 +204,7 @@ data = { scripts = "bin" }
         "src/example/notes.txt",
         "docs/guide.md",
         "docs/nested/guide.md",
+        "typed/guide.TXT",
         "bin/example",
     }
 
