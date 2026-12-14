@@ -1,11 +1,15 @@
-name: Release package
+name: Publish package to PyPI
 on:
-  release:
-    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Verified release tag to publish to PyPI
+        required: true
+        type: string
 permissions:
   contents: read
 concurrency:
-  group: pypi-${{ github.event.release.tag_name }}
+  group: pypi-${{ inputs.tag }}
   cancel-in-progress: false
 jobs:
   build:
@@ -17,14 +21,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ github.event.release.tag_name }}
+          ref: ${{ inputs.tag }}
           fetch-depth: 0
           persist-credentials: false
       - run: git merge-base --is-ancestor HEAD origin/main
       - id: selection
         name: Select distribution from release tag
         env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_TAG: ${{ inputs.tag }}
         run: |
           case "$RELEASE_TAG" in
             evok-build-v*) distribution=evok-build ;;
@@ -35,8 +39,8 @@ jobs:
       - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9
         with:
           version: '0.13.9'
-          python-version: '3.12'
-      - run: uv python install 3.12
+          python-version: '3.11'
+      - run: uv python install 3.11
       - run: |
           case "$DISTRIBUTION" in
             evok-build) source=packages/evok-build ;;
@@ -48,7 +52,7 @@ jobs:
           DISTRIBUTION: ${{ steps.selection.outputs.distribution }}
       - name: Validate selected release identity and payload
         env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_TAG: ${{ inputs.tag }}
           DISTRIBUTION: ${{ steps.selection.outputs.distribution }}
         run: uv run --no-project python scripts/check_release.py dist --tag "$RELEASE_TAG" --distribution "$DISTRIBUTION"
       - name: Qualify Evok artifacts

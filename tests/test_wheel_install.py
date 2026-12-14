@@ -1,5 +1,7 @@
 import csv
 import io
+import json
+import os
 import subprocess
 import venv
 import zipfile
@@ -8,6 +10,7 @@ from pathlib import Path
 import pytest
 from evok_build import Builder
 
+from evok.venv_paths import python_path, scripts_path
 from evok.wheel_install import execute_wheel_install, plan_wheel_install
 
 
@@ -15,7 +18,14 @@ def make_wheel(root, name):
     project = root / name
     source = project / "src" / name
     source.mkdir(parents=True)
-    (source / "__init__.py").write_text("def main():\n    print('entry works')\n")
+    (source / "__init__.py").write_text(
+        "import json, sys\nfrom pathlib import Path\n"
+        "def main():\n"
+        "    if len(sys.argv) > 1:\n"
+        "        Path(sys.argv[1]).write_text(json.dumps(sys.argv[2:]), encoding='utf-8')\n"
+        "        return 42\n"
+        "    print('entry works')\n"
+    )
     (project / "pyproject.toml").write_text(
         f"""[project]
 name = "{name}"
@@ -44,24 +54,29 @@ data = {{scripts = "scripts", data = "assets", headers = "headers"}}
 def test_wheel_spread_launchers_and_installed_record(tmp_path):
     filename, data = make_wheel(tmp_path, "example")
     environment = tmp_path / "env with spaces"
-    venv.EnvBuilder(symlinks=True).create(environment)
+    venv.EnvBuilder(symlinks=os.name != "nt").create(environment)
     plan = plan_wheel_install(environment, filename, data)
     assert not (environment / "share" / "demo.txt").exists()
     execute_wheel_install(plan, data)
-    for name, expected in [
-        ("shared-console", "entry works"),
-        ("shared-gui", "entry works"),
-        ("raw-command", "script works"),
-    ]:
+    scripts = scripts_path(environment)
+    extension = ".exe" if os.name == "nt" else ""
+    for name, expected in [("shared-console", "entry works"), ("raw-command", "script works")]:
         result = subprocess.run(
-            [str(environment / "bin" / name)], check=True, capture_output=True, text=True
+            [str(scripts / (name + extension))], check=True, capture_output=True, text=True,
+            timeout=15,
         )
         assert result.stdout.strip() == expected
+    args = ["two words", 'quoted"value', "日本語", "trailing\\", ""]
+    for command in ("shared-console", "shared-gui"):
+        output = tmp_path / f"{command} args.json"
+        result = subprocess.run([scripts / (command + extension), output, *args], check=False, timeout=15)
+        assert result.returncode == 42
+        assert json.loads(output.read_text(encoding="utf-8")) == args
     assert (environment / "share" / "demo.txt").read_text() == "wheel data\n"
     assert next((environment / "include" / "site").glob("python*/example/demo.h")).is_file()
     subprocess.run(
         [
-            str(environment / "bin" / "python"),
+            str(python_path(environment)),
             "-I",
             "-c",
             (
@@ -75,8 +90,8 @@ def test_wheel_spread_launchers_and_installed_record(tmp_path):
     )
     with (environment / plan.record).open(newline="") as stream:
         rows = {name: (digest, size) for name, digest, size in csv.reader(stream)}
-    scripts = [name for name in rows if name.endswith("/bin/raw-command")]
-    assert len(scripts) == 1 and rows[scripts[0]][0].startswith("sha256=")
+    script_rows = [name for name in rows if name.endswith(f"/{scripts.name}/raw-command{extension}")]
+    assert len(script_rows) == 1 and rows[script_rows[0]][0].startswith("sha256=")
     assert rows[plan.record.relative_to(plan.library).as_posix()] == ("", "")
 
     other_name, other_data = make_wheel(tmp_path, "another")

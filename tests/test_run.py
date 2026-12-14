@@ -1,6 +1,7 @@
 import sys
 
 from evok.cli import main
+from evok.project_env import ProjectEnvironments
 
 
 def test_project_run_uses_installed_environment_and_propagates_exit(wheel_index, tmp_path, capfd):
@@ -25,7 +26,8 @@ def test_project_run_uses_installed_environment_and_propagates_exit(wheel_index,
     assert "evok.lock is missing" in capfd.readouterr().err
     assert main(["install", str(tmp_path), "--index-url", wheel_index.url]) == 0
     assert (tmp_path / "evok.lock").is_file()
-    active = (tmp_path / ".evok" / "venv").resolve()
+    store = ProjectEnvironments(tmp_path)
+    active = store.active()
     capfd.readouterr()
 
     wheel_index.requests.clear()
@@ -35,7 +37,7 @@ def test_project_run_uses_installed_environment_and_propagates_exit(wheel_index,
     captured = capfd.readouterr()
     assert captured.out.splitlines() == ["installed from a wheel", "['--flag', 'value']"]
     assert not wheel_index.requests
-    assert (tmp_path / ".evok" / "venv").resolve() == active
+    assert store.active() == active
 
     config.write_text(text.replace('["example-pkg"]', "[]"))
     assert main(["run", str(script)]) == 1
@@ -51,11 +53,11 @@ def test_project_run_provisions_from_lock_if_environment_is_missing(wheel_index,
     script.write_text("from example_pkg import main\nmain()\n")
     assert main(["lock", str(tmp_path), "--index-url", wheel_index.url]) == 0
     capfd.readouterr()
-    assert not (tmp_path / ".evok").exists()
+    assert ProjectEnvironments(tmp_path).active() is None
 
     wheel_index.requests.clear()
     assert main(["run", str(script)]) == 0
-    assert capfd.readouterr().out == "installed from a wheel\n"
+    assert capfd.readouterr().out.splitlines() == ["installed from a wheel"]
     assert wheel_index.requests == [wheel]
 
 
@@ -90,9 +92,9 @@ def test_exec_runs_installed_tools_and_keeps_the_caller_directory(
     )
     monkeypatch.setenv("PYTHONHOME", str(tmp_path / "missing"))
     assert main(["exec", "example-pkg", "--flag"]) == 0
-    assert capfd.readouterr().out == "installed from a wheel\n"
+    assert capfd.readouterr().out.splitlines() == ["installed from a wheel"]
     assert main(["exec", "-m", "show_args", "--flag", "two words"]) == 7
-    assert capfd.readouterr().out == "examples ['--flag', 'two words']\n"
+    assert capfd.readouterr().out.splitlines() == ["examples ['--flag', 'two words']"]
 
     monkeypatch.chdir(tmp_path.parent)
     assert main(["exec", "--project", str(tmp_path), "example-pkg"]) == 0

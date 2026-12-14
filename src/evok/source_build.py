@@ -14,6 +14,7 @@ from pathlib import Path, PurePosixPath
 
 from evok.artifact_cache import ArtifactCache
 from evok.declared_build import BuildError, _build, _load_backend, _WorkspaceBuilds
+from evok.filesystem import open_regular, validate_windows_component, walk_paths
 from evok.index import (
     DirectoryBuildSource,
     LocalDirectorySource,
@@ -39,7 +40,7 @@ def directory_fingerprint(root: Path, copy: Path | None = None) -> str:
         raise error
 
     records = []
-    for directory, subdirectories, files in root.walk(on_error=walk_error):
+    for directory, subdirectories, files in walk_paths(root, on_error=walk_error):
         subdirectories[:] = sorted(name for name in subdirectories if (
             name not in _IGNORED_TREE and not name.endswith(".egg-info")
         ))
@@ -47,15 +48,12 @@ def directory_fingerprint(root: Path, copy: Path | None = None) -> str:
         records.append((relative.as_posix(), "directory"))
         if copy is not None:
             (copy / relative).mkdir(parents=True, exist_ok=True)
-        for name in subdirectories:
-            if (directory / name).is_symlink():
-                raise BuildError(f"Local project source contains a symbolic link: {relative / name}")
         for name in sorted(files):
             if name in _IGNORED_TREE or name.endswith((".pyc", ".pyo")):
                 continue
             path = directory / name
             try:
-                descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                descriptor = open_regular(path)
             except OSError as error:
                 raise BuildError(f"Cannot read local project source: {relative / name}") from error
             with os.fdopen(descriptor, "rb") as stream:
@@ -128,6 +126,7 @@ def prepare_directory(
 def _extract(content: bytes, filename: str, destination: Path) -> Path:
     root = filename.removesuffix(".tar.gz")
     members = set()
+    spelling = {}
     size = 0
     try:
         with tarfile.open(fileobj=io.BytesIO(content), mode="r|gz") as archive:
@@ -142,6 +141,13 @@ def _extract(content: bytes, filename: str, destination: Path) -> Path:
                     or (name.parts[-1] == "PKG-INFO" and member.size > 4 * 1024**2)
                 ):
                     raise BuildError(f"Unsupported source distribution member: {member.name!r}")
+                if os.name == "nt":
+                    for part in name.parts:
+                        validate_windows_component(part)
+                    for path in (*name.parents, name):
+                        text = path.as_posix()
+                        if spelling.setdefault(text.casefold(), text) != text:
+                            raise BuildError(f"Conflicting Windows source path: {member.name!r}")
                 members.add(name)
                 target = destination.joinpath(*name.parts)
                 if member.isdir():

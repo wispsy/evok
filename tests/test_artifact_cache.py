@@ -1,5 +1,9 @@
+import subprocess
+
 from evok.artifact_cache import ArtifactCache
 from evok.cli import main
+from evok.project_env import ProjectEnvironments
+from evok.venv_paths import python_path
 
 
 def test_verified_cache_is_shared_repaired_and_pruned(wheel_index, tmp_path, capsys):
@@ -40,4 +44,5 @@ def test_verified_cache_is_shared_repaired_and_pruned(wheel_index, tmp_path, cap
     assert path.exists()
     assert main(["cache", "prune", "--apply", "--older-than-days", "0"]) == 0
     assert not path.exists()
-    assert (second / ".evok" / "venv" / "bin" / "example-pkg").is_file()
+    environment = ProjectEnvironments(second).active()
+    subprocess.run([python_path(environment), "-I", "-c", "import example_pkg"], check=True)
