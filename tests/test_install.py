@@ -1,9 +1,17 @@
+import os
 import subprocess
+import sysconfig
+from pathlib import Path
 
 import pytest
 
 from evok.cli import main
 from evok.project_env import ProjectEnvironments
+from evok.venv_paths import python_path, scripts_path
+
+
+def _library(environment):
+    return Path(sysconfig.get_path("purelib", "venv", vars={"base": str(environment)}))
 
 
 def test_install_project_and_keep_live_environment_on_failure(wheel_index, tmp_path, capsys):
@@ -19,16 +27,15 @@ def test_install_project_and_keep_live_environment_on_failure(wheel_index, tmp_p
     assert not state.exists()
 
     assert main(args) == 0
-    environment = state / "venv"
-    active = environment.resolve(strict=True)
+    store = ProjectEnvironments(tmp_path)
+    active = store.active()
     lock = tmp_path / "evok.lock"
     locked_selection = lock.read_bytes()
-    result = subprocess.run(
-        [str(environment / "bin" / "example-pkg")], check=True, capture_output=True, text=True
-    )
+    command = "example-pkg.exe" if os.name == "nt" else "example-pkg"
+    result = subprocess.run([scripts_path(active) / command], check=True, capture_output=True, text=True)
     assert result.stdout.strip() == "installed from a wheel"
     subprocess.run(
-        [str(environment / "bin" / "python"), "-I", "-c", "import example_pkg, leaf"], check=True
+        [python_path(active), "-I", "-c", "import example_pkg, leaf"], check=True
     )
     assert config.read_text() == content
 
@@ -38,14 +45,14 @@ def test_install_project_and_keep_live_environment_on_failure(wheel_index, tmp_p
         request.endswith(("/", ".metadata")) or "leaf-" in request
         for request in wheel_index.requests
     )
-    assert environment.resolve(strict=True) == active
+    assert store.active() == active
     url = wheel_index.add("example-pkg", "2.0", ["leaf==1"], sidecar=True)
     wheel_index.responses[url] += b"changed"
     assert main(args) == 1
     assert "SHA256 mismatch" in capsys.readouterr().err
-    assert environment.resolve(strict=True) == active
+    assert store.active() == active
     assert lock.read_bytes() == locked_selection
-    assert list(state.glob("env-*")) == [active]
+    assert [path for path in state.glob("env-*") if path.is_dir()] == [active]
 
 
 def test_install_removes_an_environment_when_installation_fails(wheel_index, tmp_path, monkeypatch):
@@ -68,8 +75,8 @@ def test_install_removes_an_environment_when_installation_fails(wheel_index, tmp
     monkeypatch.setattr(venv.EnvBuilder, "create", fail)
     with pytest.raises(OSError, match="environment setup failed"):
         execute_install(plan)
-    assert plan.environment.resolve(strict=True) == active
-    assert list(plan.environment.parent.glob("env-*")) == [active]
+    assert ProjectEnvironments(tmp_path).active() == active
+    assert [path for path in plan.environment.parent.glob("env-*") if path.is_dir()] == [active]
 
 
 @pytest.mark.parametrize("damage", ["missing", "modified", "record"])
@@ -82,9 +89,9 @@ def test_sync_repairs_damaged_environment(wheel_index, tmp_path, damage):
     store = ProjectEnvironments(tmp_path)
     old = store.active()
     if damage == "record":
-        next(old.glob("lib/python*/site-packages/*.dist-info/RECORD")).unlink()
+        next(_library(old).glob("*.dist-info/RECORD")).unlink()
     else:
-        source = next(old.glob("lib/python*/site-packages/example_pkg/__init__.py"))
+        source = _library(old) / "example_pkg/__init__.py"
         if damage == "missing":
             source.unlink()
         else:
@@ -129,14 +136,18 @@ def test_sync_recovers_an_interrupted_lock_and_activation(
 
     replacement = next(env.path for env in store.installed() if env.path != old)
     if damage_replacement:
-        next(replacement.glob("lib/python*/site-packages/*.dist-info/RECORD")).unlink()
+        next(_library(replacement).glob("*.dist-info/RECORD")).unlink()
     assert main(["sync", str(tmp_path)]) == 0
     assert store.active() == (old if damage_replacement else replacement)
     assert (lock.read_bytes() == previous_lock) is damage_replacement
     assert not (store.state / ".evok-install-transaction.json").exists()
 
 
-@pytest.mark.parametrize("drift", ["added file", "mode", "interpreter alias"])
+@pytest.mark.parametrize("drift", [
+    "added file",
+    pytest.param("mode", marks=pytest.mark.skipif(os.name == "nt", reason="POSIX executable mode")),
+    "interpreter",
+])
 def test_verify_rejects_unrecorded_environment_changes(wheel_index, tmp_path, capsys, drift):
     wheel_index.add("example-pkg", "1.0")
     config = tmp_path / "pyproject.toml"
@@ -144,17 +155,20 @@ def test_verify_rejects_unrecorded_environment_changes(wheel_index, tmp_path, ca
     assert main(["install", str(tmp_path), "--index-url", wheel_index.url]) == 0
     store = ProjectEnvironments(tmp_path)
     old = store.active()
-    scripts = old / "bin"
-    subprocess.run([str(scripts / "python"), "-I", "-c", "import example_pkg"], check=True)
-    assert list(old.glob("lib/python*/site-packages/example_pkg/__pycache__/*.pyc"))
+    scripts = scripts_path(old)
+    subprocess.run([python_path(old), "-I", "-c", "import example_pkg"], check=True)
+    assert list(_library(old).glob("example_pkg/__pycache__/*.pyc"))
     verify = ["env", "verify", "--project", str(tmp_path)]
     assert main(verify) == 0
     if drift == "added file":
-        changed = next(old.glob("lib/python*/site-packages")) / "additional.pth"
+        changed = _library(old) / "additional.pth"
         changed.write_text("# Unrecorded path file\n")
     elif drift == "mode":
         changed = scripts / "example-pkg"
         changed.chmod(0o644)
+    elif os.name == "nt":
+        changed = python_path(old)
+        changed.write_bytes(b"changed interpreter")
     else:
         changed = scripts / "python3"
         changed.unlink()

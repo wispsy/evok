@@ -27,11 +27,11 @@ name = "{name}"
 version = "0.1.0"
 description = "A new Python project created with evok"
 readme = "README.md"
-requires-python = ">=3.12"
+requires-python = ">=3.11"
 dependencies = []
 
 [build-system]
-requires = ["evok-build>=0.1.0,<0.2.0"]
+requires = ["evok-build>=0.2.0,<0.3.0"]
 build-backend = "evok_build.backend"
 """,
         encoding="utf-8",
@@ -691,7 +691,7 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     p_install = subparsers.add_parser(
-        "install", help="Install project dependencies into .evok/venv"
+        "install", help="Install project dependencies into an isolated Evok environment"
     )
     p_install.add_argument("path", nargs="?", default=".", help="Project directory")
     p_install.add_argument(
