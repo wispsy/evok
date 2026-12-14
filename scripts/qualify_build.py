@@ -9,17 +9,19 @@ import tempfile
 import zipfile
 from email.parser import BytesParser
 from pathlib import Path
+from venv import EnvBuilder
 
 from qualify import run
 
 FIXTURE = """[build-system]
-requires = ["evok-build>=0.1.0,<0.2.0"]
+requires = ["evok-build>=0.2.0,<0.3.0"]
 build-backend = "evok_build.backend"
 
 [project]
 name = "build-fixture"
 version = "1.0"
 description = "Fixture exercising standard package metadata"
+requires-python = ">=3.11"
 authors = [{name = "Build Team", email = "team@example.com"}]
 keywords = ["fixture", "packaging"]
 
@@ -39,7 +41,7 @@ def compare_reference(project: Path, output: Path, outside: Path) -> None:
     shutil.copytree(project, reference)
     pyproject = reference / "pyproject.toml"
     pyproject.write_text(
-        FIXTURE.replace('"evok-build>=0.1.0,<0.2.0"', '"uv_build>=0.13.6,<0.14.0"').replace(
+        FIXTURE.replace('"evok-build>=0.2.0,<0.3.0"', '"uv_build>=0.13.6,<0.14.0"').replace(
             '"evok_build.backend"', '"uv_build"'
         ),
         encoding="utf-8",
@@ -88,13 +90,11 @@ def main():
         with tempfile.TemporaryDirectory(prefix="evok-build-installed-") as temporary:
             outside = Path(temporary)
             environment = outside / "env"
-            run(["uv", "venv", str(environment), "--python", sys.executable], outside)
+            EnvBuilder(with_pip=True).create(environment)
             scripts = environment / ("Scripts" if os.name == "nt" else "bin")
             python = scripts / ("python.exe" if os.name == "nt" else "python")
-            run(
-                ["uv", "pip", "install", "--python", str(python), "--no-deps", str(artifact)],
-                outside,
-            )
+            pip = [str(python), "-I", "-m", "pip", "--disable-pip-version-check"]
+            run([*pip, "install", "--no-index", "--no-deps", str(artifact)], outside)
             run(
                 [
                     str(python),
@@ -124,6 +124,7 @@ def main():
                 [
                     "uv",
                     "build",
+                    "--offline",
                     "--no-build-isolation",
                     "--python",
                     str(python),
@@ -135,10 +136,16 @@ def main():
             if artifact == wheels[0]:
                 compare_reference(project, output, outside)
             wheel = output / "build_fixture-1.0-py3-none-any.whl"
-            with zipfile.ZipFile(wheel) as archive:
+            with (
+                zipfile.ZipFile(wheel) as archive,
+                tarfile.open(output / "build_fixture-1.0.tar.gz") as source,
+            ):
                 timestamp = archive.getinfo("build_fixture-1.0.dist-info/RECORD").date_time
                 assert timestamp == (1980, 1, 1, 0, 0, 0), timestamp
-            run(["uv", "pip", "install", "--python", str(python), str(wheel)], outside)
+                assert "build_fixture-1.0/docs/guide.md" in source.getnames()
+            offline = ["--no-index", "--find-links", str(directory), "--no-deps"]
+            installable = wheel if artifact == wheels[0] else output / "build_fixture-1.0.tar.gz"
+            run([*pip, "install", *offline, str(installable)], outside)
             command = scripts / ("build-fixture.exe" if os.name == "nt" else "build-fixture")
             result = subprocess.run(
                 [str(command)], cwd=outside, check=True, capture_output=True, text=True, timeout=15
@@ -146,14 +153,10 @@ def main():
             assert result.stdout.strip() == "fixture installed"
             run(
                 [
-                    "uv",
-                    "pip",
+                    *pip,
                     "install",
-                    "--reinstall",
-                    "--no-deps",
-                    "--no-build-isolation",
-                    "--python",
-                    str(python),
+                    *offline,
+                    "--force-reinstall",
                     "--editable",
                     str(project),
                 ],

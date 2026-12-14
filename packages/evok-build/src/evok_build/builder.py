@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Literal
 
+from evok_build._paths import glob_paths
 from evok_build.metadata import build_metadata, normalize_version
 from evok_build.project import Project
 
@@ -169,9 +170,7 @@ class Builder:
             parts = _pattern_parts(pattern)
             if parts and parts[-1] == "**":
                 parts += ("*",)
-            matches = sorted(
-                path for path in root.glob("/".join(parts), case_sensitive=True) if path.is_file()
-            )
+            matches = sorted(path for path in glob_paths(root, parts) if path.is_file())
             if not matches:
                 raise ValueError(f"License pattern {pattern!r} did not match any files")
             for path in matches:
@@ -229,11 +228,11 @@ class Builder:
             add(Path("pyproject.toml"), "pyproject.toml", "build configuration")
             for pattern in _patterns(self.settings.get("source-include", ()), "source-include"):
                 parts = _pattern_parts(pattern)
-                # pathlib 3.12 matches only directories when a pattern ends in "**".
+                # Include files at every depth when a pattern ends in "**".
                 if parts and parts[-1] == "**":
                     parts += ("*",)
                 if parts:
-                    for location in root.glob("/".join(parts), case_sensitive=True):
+                    for location in glob_paths(root, parts):
                         if location.is_file():
                             add_source(location, Path(), "", "source include")
         dist_info = f"{self.stem}.dist-info"
@@ -391,19 +390,18 @@ class Builder:
         )
         directory.mkdir(parents=True, exist_ok=True)
         path = directory / plan.filename
-        with tempfile.NamedTemporaryFile(dir=directory, delete=False) as output:
-            temporary = Path(output.name)
-            try:
+        descriptor, name = tempfile.mkstemp(dir=directory)
+        temporary = Path(name)
+        try:
+            with os.fdopen(descriptor, "wb") as output:
                 if plan.target == "sdist":
                     self._sdist(output, plan)
                 else:
                     self._wheel(output, plan, metadata_directory)
-                output.flush()
-                with temporary.open("rb") as data:
-                    digest = hashlib.file_digest(data, "sha256").hexdigest()
-                output.close()
-                temporary.chmod(0o644)
-                temporary.replace(path)
-            finally:
-                temporary.unlink(missing_ok=True)
+            with temporary.open("rb") as data:
+                digest = hashlib.file_digest(data, "sha256").hexdigest()
+            temporary.chmod(0o644)
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
         return BuildArtifact(path, plan.target, digest)
