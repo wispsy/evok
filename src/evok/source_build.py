@@ -14,6 +14,7 @@ from pathlib import Path, PurePosixPath
 
 from evok.artifact_cache import ArtifactCache
 from evok.declared_build import BuildError, _build, _load_backend, _WorkspaceBuilds
+from evok.filesystem import walk_paths
 from evok.index import (
     DirectoryBuildSource,
     LocalDirectorySource,
@@ -39,7 +40,7 @@ def directory_fingerprint(root: Path, copy: Path | None = None) -> str:
         raise error
 
     records = []
-    for directory, subdirectories, files in root.walk(on_error=walk_error):
+    for directory, subdirectories, files in walk_paths(root, on_error=walk_error):
         subdirectories[:] = sorted(name for name in subdirectories if (
             name not in _IGNORED_TREE and not name.endswith(".egg-info")
         ))

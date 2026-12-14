@@ -60,7 +60,7 @@ def test_cli_build(tmp_path: Path) -> None:
 
 def test_cli_resolve(wheel_index, capsys) -> None:
     wheel_index.add("example-pkg", "1.0", sidecar=False)
-    wheel_index.add("example-pkg", "2.0", ["other>=1; python_version >= '3.12'"])
+    wheel_index.add("example-pkg", "2.0", ["other>=1; python_version >= '3.11'"])
     wheel_index.add("example-pkg", "3.0", yanked="broken")
     wheel_index.add("example-pkg", "4.0", **{"requires-python": ">=4"})
     wheel_index.offer("example-pkg", "example_pkg-5.0-cp314-cp314-macosx.whl", b"", False)

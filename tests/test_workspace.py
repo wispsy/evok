@@ -72,6 +72,14 @@ def test_workspace_requires_members_to_stay_under_root(tmp_path):
         Workspace.discover(tmp_path)
 
 
+def test_workspace_member_patterns_are_case_sensitive(tmp_path):
+    write_project(tmp_path, "app", workspace=("packages/**/Lib",))
+    write_project(tmp_path / "packages/nested/Lib", "included")
+    write_project(tmp_path / "packages/other/lib", "ignored")
+
+    assert set(Workspace.discover(tmp_path).projects) == {"app", "included"}
+
+
 def test_workspace_source_requires_a_matching_local_member(wheel_index, tmp_path, capsys):
     config = write_project(tmp_path, "app", ("missing",), workspace=("packages/*",))
     config.write_text(config.read_text() + "\n[tool.evok.sources]\nmissing = {workspace = true}\n")

@@ -178,7 +178,7 @@ def prepare_metadata_for_build_wheel(metadata_directory, config_settings=None):
     manifest = Path("pyproject.toml")
     manifest.write_text(manifest.read_text().replace(
         'version = "1.0"', 'version = "1.0"\\n'
-        'dependencies = ["runtime; python_version >= \\'3.12\\'"]'
+        'dependencies = ["runtime; python_version >= \\'3.11\\'"]'
     ))
     return native_metadata(metadata_directory, config_settings)
 

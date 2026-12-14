@@ -6,7 +6,7 @@ import re
 from collections import deque
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from typing import Protocol
+from typing import Protocol, TypeAlias
 
 from evok.markers import marker_applies
 from evok.pep440 import BitPackedVersion, SpecifierSet
@@ -23,7 +23,7 @@ def dependency_name(declaration: str) -> str | None:
     return canonical_name(match[1]) if match else None
 
 
-type MarkerCheck = Callable[[str, str], bool]
+MarkerCheck: TypeAlias = Callable[[str, str], bool]
 
 
 def _current_marker(marker: str, extra: str = "") -> bool:

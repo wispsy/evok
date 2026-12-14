@@ -86,13 +86,13 @@ def test_index_resolver_backtracks_when_a_candidate_requires_a_missing_extra(whe
 
 def test_conditional_requirements_use_marker_precedence():
     requirement = Requirement.for_current_environment
-    assert requirement("example; python_version >= '3.12' or extra == 'x' and extra == 'y'")
+    assert requirement("example; python_version >= '3.11' or extra == 'x' and extra == 'y'")
     assert (
-        requirement("absent[x]; (python_version >= '3.12' or extra == 'x') and extra == 'y'")
+        requirement("absent[x]; (python_version >= '3.11' or extra == 'x') and extra == 'y'")
         is None
     )
     with pytest.raises(ValueError, match="marker"):
-        requirement("example; python_version >= '3.12' or unknown == 'x'")
+        requirement("example; python_version >= '3.11' or unknown == 'x'")
 
 
 def test_index_resolver_propagates_extra_requests_through_selected_packages(wheel_index):

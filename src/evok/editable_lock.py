@@ -9,6 +9,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from evok.filesystem import walk_paths
 from evok.index import WheelFile
 from evok.metadata import _validate_index_url
 from evok.project import Project
@@ -109,7 +110,7 @@ def editable_configuration(project: Project) -> str:
         backend = (project.root / directory).resolve()
         if not backend.is_relative_to(project.root) or not backend.is_dir():
             raise ValueError("Editable backend-path must stay within the project")
-        for directory_path, subdirectories, files in backend.walk():
+        for directory_path, subdirectories, files in walk_paths(backend):
             subdirectories[:] = [name for name in subdirectories if name != "__pycache__"]
             paths.update(
                 (directory_path / name).relative_to(project.root).as_posix()

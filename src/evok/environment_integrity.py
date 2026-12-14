@@ -9,6 +9,8 @@ import stat
 from importlib.util import source_from_cache
 from pathlib import Path, PurePosixPath
 
+from evok.filesystem import walk_paths
+
 RECEIPT_NAME = ".evok-environment.json"
 PREVIOUS_NAME = ".evok-previous"
 _ACTIVATION_SCRIPTS = {"activate", "activate.csh", "activate.fish", "Activate.ps1"}
@@ -37,7 +39,7 @@ def _layout(root: Path) -> dict:
         raise error
 
     entries = {}
-    for directory, directories, files in root.walk(on_error=reraise):
+    for directory, directories, files in walk_paths(root, on_error=reraise):
         for name in directories:
             path = directory / name
             if name != "__pycache__":

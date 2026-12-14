@@ -10,6 +10,7 @@ from pathlib import Path
 from types import MappingProxyType
 
 from evok_build import Builder
+from evok_build._paths import glob_paths
 
 from evok.dependency_groups import project_requirements
 from evok.index import LocalDirectorySource, LocalWheelSource
@@ -100,9 +101,13 @@ def _member_projects(root: Project, table: Mapping) -> Mapping[str, Project]:
     paths = set()
     for pattern in patterns:
         relative = Path(pattern)
-        if relative.is_absolute() or ".." in relative.parts or relative == Path("."):
+        if relative.anchor or ".." in relative.parts or not relative.parts:
             raise ValueError(f"Invalid workspace member path: {pattern!r}")
-        matches = sorted(root.root.glob(pattern, case_sensitive=True))
+        directory_only = pattern.endswith((os.sep, os.altsep or os.sep))
+        matches = sorted(
+            path for path in glob_paths(root.root, relative.parts)
+            if not directory_only or path.is_dir()
+        )
         if not matches:
             raise ValueError(f"Workspace member pattern matched no paths: {pattern!r}")
         for match in matches:
