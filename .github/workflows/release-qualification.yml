@@ -38,7 +38,7 @@ jobs:
             uv build --offline --no-sources --python "$python" . --out-dir "$candidate/frontend"
             run=(uv run --no-project --python "$python" python)
             "${run[@]}" scripts/check_release.py "$candidate/backend" --distribution evok-build --tag evok-build-v0.2.0 --output "$candidate/backend.json"
-            "${run[@]}" scripts/check_release.py "$candidate/frontend" --tag v0.8.0 --output "$candidate/frontend.json"
+            "${run[@]}" scripts/check_release.py "$candidate/frontend" --tag v0.9.0 --output "$candidate/frontend.json"
             "${run[@]}" scripts/qualify_build.py "$candidate/backend"
             "${run[@]}" scripts/qualify_pip.py "$candidate/frontend" "$candidate/backend"
             "${run[@]}" scripts/qualify.py "$candidate/frontend" --backend-directory "$candidate/backend"

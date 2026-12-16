@@ -29,7 +29,7 @@ To build and check both distributions locally with Python 3.11, run:
 uv build --offline --no-sources --python 3.11 packages/evok-build --out-dir dist-backend
 uv build --offline --no-sources --python 3.11 . --out-dir dist
 python3.11 scripts/check_release.py dist-backend --distribution evok-build --tag evok-build-v0.2.0 --output backend.json
-python3.11 scripts/check_release.py dist --tag v0.8.0 --output frontend.json
+python3.11 scripts/check_release.py dist --tag v0.9.0 --output frontend.json
 python3.11 scripts/qualify_build.py dist-backend
 python3.11 scripts/qualify_pip.py dist dist-backend
 python3.11 scripts/qualify_native.py dist --backend-directory dist-backend
@@ -37,12 +37,12 @@ python3.11 scripts/qualify_native.py dist --backend-directory dist-backend
 
 ## Publish GitHub and GitLab releases
 
-Use the same main commit for both forges. Tag the backend
-`evok-build-v0.2.0` and the frontend `v0.8.0`. Attach the corresponding
-wheel, source distribution, and checksum receipt from the qualified Linux
-Python 3.11 artifacts to each release. Publish the backend release first,
-since the frontend requires it. Verify both tags and the uploaded files on
-both forges. The Markdown documentation travels with main and the source
+Use the same qualified main commit on both forges for each release. Tag Evok
+0.9.0 as `v0.9.0`. Attach its wheel, source distribution, and checksum receipt
+from the qualified Linux Python 3.11 artifacts to each release. Evok 0.9.0
+uses the published Evok Build 0.2.0 baseline. For future backend releases,
+publish any required backend version before its frontend. Verify the tag and
+uploaded files on both forges. The Markdown documentation travels with main and the source
 archives.
 
 ## Publish to PyPI
