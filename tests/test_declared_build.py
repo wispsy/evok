@@ -33,6 +33,29 @@ def _project(root, build_hook, *, requires="[]"):
     (package / "__init__.py").write_text("VALUE = 1\n", encoding="utf-8")
 
 
+def test_declared_build_preview_reads_manifest_without_running_backend(tmp_path, capsys):
+    project = tmp_path / "project"
+    _project(project, 'raise AssertionError("backend ran")', requires='["unavailable-package"]')
+    before = set(project.rglob("*"))
+    destination = tmp_path / "distribution"
+    arguments = ["build", str(project), "--backend", "declared", "--dry-run"]
+
+    assert main([*arguments, "--dist", str(destination), "--config-setting", "mode=example"]) == 0
+    output = capsys.readouterr().out
+    assert "Declared backend: fixture_backend" in output
+    assert f"Would build wheel and sdist into: {destination}" in output
+    assert "Backend path: backend" in output
+    assert "Declared build requirements: 1" in output
+    assert "Config keys: mode\n" in output
+    assert not destination.exists()
+    assert set(project.rglob("*")) == before
+
+    receipt = tmp_path / "receipt.json"
+    assert main([*arguments, "--receipt", str(receipt)]) == 1
+    assert "--receipt requires executing" in capsys.readouterr().err
+    assert not receipt.exists()
+
+
 def test_declared_build_extends_isolated_requirements_and_validates_metadata(
     wheel_index, tmp_path, monkeypatch
 ):

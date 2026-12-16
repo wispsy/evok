@@ -207,7 +207,15 @@ Use `--index-url` for the build dependency index and repeat
 
 ```sh
 ev build --backend declared --receipt build-receipt.json
+ev build --backend declared --dry-run
 ```
+
+The dry run reads the project manifest and reports the backend, backend paths,
+number of declared build requirements, requested configuration keys, and
+output directory for the wheel and sdist. It performs no dependency
+resolution or backend execution and writes no artifacts or receipt. Artifact
+filenames, included files, and hook-provided requirements are determined when
+the backend runs.
 
 The receipt records the backend, interpreter and platform, project manifest
 digest, selected build wheel digests, artifact digests, and verification.

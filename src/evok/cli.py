@@ -65,14 +65,14 @@ build-backend = "evok_build.backend"
 
 def cmd_build(args: argparse.Namespace) -> int:
     """Build wheel, sdist, and optional zipapp."""
-    from evok_build import Builder
-
-    from evok.builder import build_zipapp
-
     project_dir = Path(args.path or ".").resolve()
     dist_dir = Path(args.dist or (project_dir / "dist")).resolve()
     if args.backend == "declared":
         return cmd_build_declared(args, project_dir, dist_dir)
+    from evok_build import Builder
+
+    from evok.builder import build_zipapp
+
     if args.cache:
         return cmd_build_cached(args, project_dir, dist_dir)
     if args.config_setting or args.receipt:
@@ -128,12 +128,12 @@ def cmd_build_declared(args: argparse.Namespace, directory: Path, dist: Path) ->
     import subprocess
     import zipfile
 
-    from evok.declared_build import build_declared
+    from evok.declared_build import build_declared, preview_declared
     from evok.project_files import replace_project_file
     from evok.resolver import ResolutionError
 
     try:
-        if args.workspace or args.package or args.dry_run or args.target or args.zipapp or args.cache:
+        if args.workspace or args.package or args.target or args.zipapp or args.cache:
             raise ValueError("Declared builds produce a single project's wheel and sdist")
         settings = {}
         for setting in args.config_setting:
@@ -147,6 +147,11 @@ def cmd_build_declared(args: argparse.Namespace, directory: Path, dist: Path) ->
                 settings[key] = value if previous is None else [previous, value]
         if args.receipt and args.receipt.suffix != ".json":
             raise ValueError("Build receipt filename must end with .json")
+        if args.dry_run:
+            if args.receipt:
+                raise ValueError("--receipt requires executing the declared build")
+            print(preview_declared(directory, dist, config_keys=tuple(sorted(settings))))
+            return 0
         receipt = build_declared(
             directory, dist, index_url=args.index_url, config_settings=settings or None
         )

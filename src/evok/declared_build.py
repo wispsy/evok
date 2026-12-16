@@ -425,6 +425,22 @@ def _load_backend(directory: Path | str) -> tuple[Project, str, tuple[Path, ...]
     return project, backend, tuple(backend_path)
 
 
+def preview_declared(
+    directory: Path | str, dist: Path, *, config_keys: tuple[str, ...] = ()
+) -> str:
+    """Describe the declared build without importing the backend or resolving dependencies."""
+    project, backend, backend_path = _load_backend(directory)
+    return "\n".join((
+        f"Declared backend: {backend}",
+        f"Source: {project.root}",
+        f"Would build wheel and sdist into: {dist}",
+        f"Backend path: {', '.join(path.relative_to(project.root).as_posix() for path in backend_path) or '(default)'}",
+        f"Declared build requirements: {len(project.build_system.requires)}",
+        f"Config keys: {', '.join(config_keys) or '(none)'}",
+        "Artifact names, additional requirements, and included files are determined by the backend during execution.",
+    ))
+
+
 def build_declared(
     directory: Path | str,
     dist: Path | str,
