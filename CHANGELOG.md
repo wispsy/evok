@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.0
+
+- List the names and versions installed in an Evok-managed environment with
+  `ev env packages`.
+- Preview declared builds with `ev build --backend declared --dry-run`.
+  Evok reports the backend, declared requirement count, in-tree paths, and
+  output directory without executing backend hooks.
+
 ## 0.8.0
 
 - Run Evok and the standalone Evok Build 0.2 backend on Python 3.11+.
