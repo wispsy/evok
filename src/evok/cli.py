@@ -495,16 +495,50 @@ def cmd_lock(args: argparse.Namespace) -> int:
 
 def cmd_environment(args: argparse.Namespace) -> int:
     import json
+    import subprocess
 
     from evok.lockfile import environment_root, verify_active_environment
-    from evok.project_env import ProjectEnvironments
+    from evok.project_env import ProjectEnvironments, environment_lease
     from evok.project_files import project_mutex
+    from evok.venv_paths import python_path
 
     try:
         if args.action == "verify":
             print(f"Verified {verify_active_environment(args.project)}")
             return 0
         store = ProjectEnvironments(environment_root(args.project))
+        if args.action == "packages":
+            from contextlib import ExitStack
+
+            with ExitStack() as stack:
+                with project_mutex(store.root):
+                    active = store.active() if args.name is None else None
+                    selected = next(
+                        (env for env in store.installed()
+                         if env.name == args.name or env.path == active),
+                        None,
+                    )
+                    if selected is None:
+                        raise ValueError("No matching completed environment")
+                    stack.enter_context(environment_lease(selected.path))
+                program = (
+                    "import importlib.metadata, json, re, sys, sysconfig\n"
+                    "base = dict(base=sys.argv[1], platbase=sys.argv[1])\n"
+                    "paths = sorted({sysconfig.get_path(key, 'venv', vars=base.copy()) "
+                    "for key in ('purelib', 'platlib')})\n"
+                    "rows = [{'name': dist.metadata['Name'], 'version': dist.version} "
+                    "for dist in importlib.metadata.distributions(path=paths) "
+                    "if dist.metadata['Name'] and dist.version]\n"
+                    "rows.sort(key=lambda row: (re.sub(r'[-_.]+', '-', row['name'].lower()), "
+                    "row['version'], row['name']))\n"
+                    "print(json.dumps(rows, indent=2))\n"
+                )
+                result = subprocess.run(
+                    [str(python_path(selected.path)), "-I", "-S", "-c", program, str(selected.path)],
+                    capture_output=True, text=True, check=True, timeout=15,
+                )
+                print(result.stdout, end="")
+            return 0
         if args.action == "gc":
             paths = store.collect(older_than_days=args.older_than_days, apply=args.apply)
             message = "Removed" if args.apply else "Would remove"
@@ -543,7 +577,7 @@ def cmd_environment(args: argparse.Namespace) -> int:
                         break
                 else:
                     raise ValueError("No matching completed environment")
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1
     return 0
@@ -734,6 +768,7 @@ def main(argv: list[str] | None = None) -> int:
     for name, help_text in (
         ("list", "List completed environments"),
         ("inspect", "Show one completed environment"),
+        ("packages", "List installed distributions in a completed environment"),
         ("verify", "Verify the active environment against evok.lock"),
         ("activate", "Switch the active environment"),
         ("rollback", "Switch to the previously active environment"),
@@ -741,7 +776,7 @@ def main(argv: list[str] | None = None) -> int:
     ):
         action = env_actions.add_parser(name, help=help_text)
         action.add_argument("--project", default=".", help="Project directory")
-        if name == "inspect":
+        if name in {"inspect", "packages"}:
             action.add_argument("name", nargs="?", help="Environment name (default is active)")
         if name == "activate":
             action.add_argument("name", help="Environment name")

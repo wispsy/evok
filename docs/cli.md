@@ -6,6 +6,14 @@ Evok provides a unified command-line tool accessible via `ev` or `evok`.
 
 ## Commands
 
+### Installed package inventory
+
+Run `ev env packages` for the active completed environment or supply its
+name to inspect another generation. Use `--project` to select the workspace.
+The result is JSON sorted by normalized distribution name. Evok reads metadata
+from the selected environment without running its package startup hooks,
+provisioning dependencies, or changing which generation is active.
+
 ### Dependency groups
 
 Select groups from `[dependency-groups]` with `ev lock --group dev` or

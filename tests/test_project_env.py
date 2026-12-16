@@ -1,6 +1,8 @@
 import json
 import os
+import sysconfig
 import venv
+from pathlib import Path
 
 import pytest
 
@@ -71,3 +73,34 @@ def test_lock_replay_runs_a_script_and_verifies_the_environment(tmp_path, capfd)
     assert main(["env", "verify", "--project", str(tmp_path)]) == 1
     assert main(["sync", str(tmp_path)]) == 0
     assert ProjectEnvironments(tmp_path).active() != environment
+
+def test_packages_reads_selected_environment_metadata_without_startup_hooks(tmp_path, capsys):
+    store = ProjectEnvironments(tmp_path)
+    first = store.state / "env-aaaaaaaa"
+    second = store.state / "env-bbbbbbbb"
+    for path in (first, second):
+        venv.EnvBuilder(symlinks=os.name != "nt").create(path)
+        (path / ".evok-environment.json").write_text(
+            json.dumps({"identity": path.name[-1] * 64, "created": 1})
+        )
+        store.activate(path.name)
+    site = store.active()
+    paths = {"base": str(site), "platbase": str(site)}
+    site = Path(sysconfig.get_path("purelib", "venv", vars=paths))
+    for name, version in (("Zed", "1.0"), ("alpha", "2.0")):
+        info = site / f"{name}-{version}.dist-info"
+        info.mkdir()
+        (info / "METADATA").write_text(f"Name: {name}\nVersion: {version}\n")
+    marker = tmp_path / "hook-ran"
+    (site / "startup.pth").write_text(f"import pathlib; pathlib.Path({str(marker)!r}).touch()\n")
+
+    command = ["env", "packages", "--project", str(tmp_path)]
+    assert main(command) == 0
+    assert json.loads(capsys.readouterr().out) == [
+        {"name": "alpha", "version": "2.0"}, {"name": "Zed", "version": "1.0"}
+    ]
+    assert not marker.exists()
+    assert main([*command, first.name]) == 0
+    assert json.loads(capsys.readouterr().out) == []
+    assert main([*command, "unknown"]) == 1
+    assert "No matching completed environment" in capsys.readouterr().err
