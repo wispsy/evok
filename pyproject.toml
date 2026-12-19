@@ -3,6 +3,7 @@ name = "evok"
 version = "0.9.0"
 description = "Programmable Python package management and builds"
 readme = "README.md"
+keywords = ["dependency-resolution", "package-manager", "python-packaging", "virtual-environment", "workspaces"]
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [
@@ -14,6 +15,11 @@ dependencies = ["evok-build>=0.2.0,<0.3.0"]
 [project.scripts]
 ev = "evok.cli:main"
 evok = "evok.cli:main"
+
+[project.urls]
+Source = "https://github.com/wispsy/evok"
+Documentation = "https://github.com/wispsy/evok/blob/main/docs/index.md"
+Issues = "https://github.com/wispsy/evok/issues"
 
 [build-system]
 requires = []

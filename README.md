@@ -1,8 +1,14 @@
-# Evok (`ev`)
-
-[![CI](https://github.com/wispsy/evok/actions/workflows/ci.yml/badge.svg)](https://github.com/wispsy/evok/actions/workflows/ci.yml)
-[![Python Version](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://python.org)
-[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+<table>
+  <tr>
+    <td><img src="https://raw.githubusercontent.com/wispsy/evok/main/docs/assets/evok-avatar.png" width="75" alt="" /></td>
+    <td>
+      <h1>evok</h1>
+      <a href="https://github.com/wispsy/evok/commits/main/"><img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fapi.github.com%2Frepos%2Fwispsy%2Fevok%2Fcommits%2Fmain%2Fstatus&amp;query=%24.statuses%5B%3F(%40.context%3D%3D%22Private%20runner%20qualification%22)%5D.state&amp;label=CI%20%F0%9F%8D%91" alt="CI 🍑" /></a>
+      <a href="https://pypi.org/project/evok/"><img src="https://img.shields.io/pypi/v/evok?label=pypi" alt="pypi" /></a>
+      <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/python-3.11%2B-blue" alt="python 3.11+" /></a>
+    </td>
+  </tr>
+</table>
 
 > **Programmable Python package management and builds.**
 
@@ -57,6 +63,17 @@ brew tap wispsy/tap
 brew install evok
 ```
 
+#### Shell installer
+
+On macOS and Linux, install the published CLI into an isolated environment
+with Python 3.11 or newer. The installer links `ev` and `evok` under
+`~/.local/bin`. Set `PYTHON` to select another interpreter.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/wispsy/evok/main/install.sh | sh
+ev --version
+```
+
 #### PyPI
 
 These commands install the latest version available on PyPI. See the
@@ -69,7 +86,7 @@ uv tool install evok
 uv pip install evok
 
 # Or via pip
-pip install evok
+python -m pip install evok
 ```
 
 #### Source checkout
