@@ -47,7 +47,7 @@ and source archives for these versions. To install from downloaded release
 wheels, pass both files to pip from the directory where you saved them.
 
 ```sh
-python -m pip install evok_build-0.2.0-py3-none-any.whl evok-0.9.0-py3-none-any.whl
+python -m pip install evok_build-0.2.1-py3-none-any.whl evok-0.9.1-py3-none-any.whl
 ev --version
 ```
 
