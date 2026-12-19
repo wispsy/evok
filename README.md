@@ -1,8 +1,14 @@
-# Evok (`ev`)
-
-[![CI](https://github.com/wispsy/evok/actions/workflows/ci.yml/badge.svg)](https://github.com/wispsy/evok/actions/workflows/ci.yml)
-[![Python Version](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://python.org)
-[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+<table>
+  <tr>
+    <td><img src="https://raw.githubusercontent.com/wispsy/evok/main/docs/assets/evok-avatar.png" width="75" alt="" /></td>
+    <td>
+      <h1>evok</h1>
+      <a href="https://github.com/wispsy/evok/commits/main/"><img src="https://img.shields.io/github/checks-status/wispsy/evok/main?label=CI%20%F0%9F%8D%91" alt="CI 🍑" /></a>
+      <a href="https://pypi.org/project/evok/"><img src="https://img.shields.io/pypi/v/evok?label=pypi" alt="pypi" /></a>
+      <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/python-3.11%2B-blue" alt="python 3.11+" /></a>
+    </td>
+  </tr>
+</table>
 
 > **Programmable Python package management and builds.**
 
@@ -41,7 +47,7 @@ and source archives for these versions. To install from downloaded release
 wheels, pass both files to pip from the directory where you saved them.
 
 ```sh
-python -m pip install evok_build-0.2.0-py3-none-any.whl evok-0.9.0-py3-none-any.whl
+python -m pip install evok_build-0.2.1-py3-none-any.whl evok-0.9.1-py3-none-any.whl
 ev --version
 ```
 
@@ -57,6 +63,17 @@ brew tap wispsy/tap
 brew install evok
 ```
 
+#### Shell installer
+
+On macOS and Linux, install the published CLI into an isolated environment
+with Python 3.11 or newer. The installer links `ev` and `evok` under
+`~/.local/bin`. Set `PYTHON` to select another interpreter.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/wispsy/evok/main/install.sh | sh
+ev --version
+```
+
 #### PyPI
 
 These commands install the latest version available on PyPI. See the
@@ -69,7 +86,7 @@ uv tool install evok
 uv pip install evok
 
 # Or via pip
-pip install evok
+python -m pip install evok
 ```
 
 #### Source checkout

@@ -1,4 +1,14 @@
-# Evok Build
+<table>
+  <tr>
+    <td><img src="https://raw.githubusercontent.com/wispsy/evok/main/docs/assets/evok-build-avatar.png" width="75" alt="" /></td>
+    <td>
+      <h1>evok-build</h1>
+      <a href="https://github.com/wispsy/evok/commits/main/"><img src="https://img.shields.io/github/checks-status/wispsy/evok/main?label=CI%20%F0%9F%8D%91" alt="CI 🍑" /></a>
+      <a href="https://pypi.org/project/evok-build/"><img src="https://img.shields.io/pypi/v/evok-build?label=pypi" alt="pypi" /></a>
+      <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/python-3.11%2B-blue" alt="python 3.11+" /></a>
+    </td>
+  </tr>
+</table>
 
 Evok Build is a Python build backend with an importable build plan. It creates
 pure-Python wheels and source distributions through standard PEP 517 frontends.
@@ -8,6 +18,36 @@ Evok Build's own wheel and source distribution build using the backend in
 The backend requires Python 3.11+ and has zero runtime dependencies. The project
 being built declares its own Python requirement independently. The wheel,
 sdist, and editable build hooks support Linux, macOS, and Windows x64.
+
+## Installation
+
+```sh
+python -m pip install evok-build
+```
+
+[Evok](https://github.com/wispsy/evok) includes this backend and can run it
+using `ev build`. Other PEP 517 frontends can use the same backend.
+
+### Homebrew
+
+```sh
+brew tap wispsy/tap
+brew install evok-build
+"$(brew --prefix evok-build)/libexec/bin/python" -c 'import evok_build'
+```
+
+### Shell installer
+
+On macOS and Linux, install with Python 3.11 or newer. Set `PYTHON` to
+select another interpreter. The installer prints the isolated Python path.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/wispsy/evok/main/packages/evok-build/install.sh | sh
+```
+
+## Quickstart
+
+Declare the backend in your project's `pyproject.toml`.
 
 ```toml
 [build-system]
@@ -39,6 +79,10 @@ both regular and editable installs. Editable installs expose the configured
 module root, so changes to package metadata still require reinstalling.
 
 The opt-in `evok_build.macos` API plans and builds an arm64 macOS application
-using Nuitka supplied by the application's build environment. See the
-[Evok CLI guide](../../docs/cli.md#compile-a-macos-app) for target settings and
-the Clownfish qualification command.
+using Nuitka supplied by the application's build environment.
+
+## Documentation
+
+- [Backend configuration and macOS targets](https://github.com/wispsy/evok/blob/main/docs/cli.md#compile-a-macos-app)
+- [Python API reference](https://github.com/wispsy/evok/blob/main/docs/api.md)
+- [Release qualification](https://github.com/wispsy/evok/blob/main/docs/releasing.md)
