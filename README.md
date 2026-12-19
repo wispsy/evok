@@ -70,7 +70,7 @@ with Python 3.11 or newer. The installer links `ev` and `evok` under
 `~/.local/bin`. Set `PYTHON` to select another interpreter.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/wispsy/evok/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/wispsy/evok/v0.9.1/install.sh | sh
 ev --version
 ```
 

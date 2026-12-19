@@ -2,14 +2,10 @@ name: Windows compatibility
 
 on:
   workflow_call:
-  pull_request:
-    branches:
-      - 'compat/COMPAT-03-*'
-      - 'compat/ENV-04-*'
-      - 'compat/WHEEL-02-*'
+  workflow_dispatch:
 
 concurrency:
-  group: windows-${{ github.event.pull_request.number }}
+  group: windows-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -57,7 +53,6 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           uv run --no-project --python 3.11 python scripts/qualify_native.py dist --backend-directory dist-backend
       - name: Qualify the Windows release candidate outside the checkout
-        if: startsWith(github.head_ref, 'release/')
         run: |
           uv build --sdist --offline --no-sources --python 3.11 . --out-dir dist
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

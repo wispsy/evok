@@ -42,7 +42,7 @@ On macOS and Linux, install with Python 3.11 or newer. Set `PYTHON` to
 select another interpreter. The installer prints the isolated Python path.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/wispsy/evok/main/packages/evok-build/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/wispsy/evok/evok-build-v0.2.1/packages/evok-build/install.sh | sh
 ```
 
 ## Quickstart
