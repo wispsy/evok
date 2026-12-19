@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.1
+
+- Add isolated shell installation alongside pip and Homebrew.
+- Publish the repository README and package discovery metadata for Evok and Evok Build.
+
 ## 0.9.0
 
 - List the names and versions installed in an Evok-managed environment with
