@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.11.0
+
+- Run package tools with `ev tool run`. Select the distribution, command,
+  interpreter, and index. Evok verifies command ownership and replays a
+  cached lock independently of the current project.
+- Lock hash-verified ZIP source distributions from the index or by direct
+  reference. Build them with the declared backend and replay their cached
+  wheels offline.
+- Stream remote wheel downloads with a size limit and incremental SHA-256
+  verification. Cache completed downloads atomically.
+- Compare cold and warm Evok and uv package installation and build workloads
+  with fixed inputs and artifact checks.
+
 ## Evok Build 0.2.2
 
 - Reject reserved console and GUI groups under `[project.entry-points]` and
