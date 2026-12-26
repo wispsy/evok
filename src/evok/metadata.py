@@ -6,8 +6,10 @@ and zero-download HTTP Range requests reading the ZIP Central Directory.
 
 from __future__ import annotations
 
+import base64
 import email.parser
 import json
+import os
 import re
 import struct
 import urllib.error
@@ -188,11 +190,31 @@ def _validate_index_url(url: str) -> None:
 
 
 class _IndexRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def __init__(self, authorize):
+        self.authorize = authorize
+
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         _validate_index_url(newurl)
         if req.type == "https" and urllib.parse.urlsplit(newurl).scheme != "https":
             raise ValueError("An HTTPS index URL redirected to an insecure URL")
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if redirected is not None and req.has_header("Authorization"):
+            self.authorize(redirected)
+        return redirected
+
+
+def _request_scope(url: str) -> tuple[tuple[str, str | None, int], str]:
+    parsed = urllib.parse.urlsplit(url)
+    port = parsed.port
+    if port is None:
+        port = 443 if parsed.scheme == "https" else 80
+    origin = (parsed.scheme, parsed.hostname, port)
+    path = urllib.parse.unquote(parsed.path)
+    if "%" in path or "\\" in path or any(
+        ord(character) < 32 for character in path
+    ) or any(part in {".", ".."} for part in path.split("/")):
+        path = ""
+    return origin, path
 
 
 class _SimpleHTML(HTMLParser):
@@ -234,7 +256,35 @@ class PyPISimpleClient:
         if urllib.parse.urlsplit(index_url).query or urllib.parse.urlsplit(index_url).fragment:
             raise ValueError("The Simple API base URL cannot contain a query or fragment")
         self.index_url = index_url.rstrip("/") + "/"
-        self._opener = urllib.request.build_opener(_IndexRedirectHandler())
+        self._credential_scope = _request_scope(self.index_url)
+        self._opener = urllib.request.build_opener(_IndexRedirectHandler(self._authorize))
+
+    def _authorize(self, request: urllib.request.Request) -> None:
+        configured = os.environ.get("EVOK_INDEX_CREDENTIALS")
+        if not configured:
+            return
+        origin, prefix = self._credential_scope
+        request_origin, path = _request_scope(request.full_url)
+        if not prefix or origin != request_origin or not path.startswith(prefix):
+            return
+        try:
+            credentials = json.loads(configured)
+            if not isinstance(credentials, dict):
+                raise TypeError
+            if self.index_url not in credentials:
+                return
+            entry = credentials[self.index_url]
+            if not isinstance(entry, dict) or set(entry) != {"username", "password"}:
+                raise ValueError
+            username, password = entry["username"], entry["password"]
+            if not isinstance(username, str) or not isinstance(password, str) or ":" in username:
+                raise ValueError
+            if not username or not password or any(ord(char) < 32 for char in username + password):
+                raise ValueError
+            value = base64.b64encode(f"{username}:{password}".encode()).decode("ascii")
+        except (TypeError, ValueError):
+            raise ValueError("Invalid EVOK_INDEX_CREDENTIALS configuration") from None
+        request.add_unredirected_header("Authorization", f"Basic {value}")
 
     def open_response(self, url: str, *, accept: str | None = None):
         """Open a response through the index client's URL and redirect policy."""
@@ -243,7 +293,15 @@ class PyPISimpleClient:
         if accept is not None:
             headers["Accept"] = accept
         request = urllib.request.Request(url, headers=headers)
-        return self._opener.open(request, timeout=15)
+        self._authorize(request)
+        try:
+            return self._opener.open(request, timeout=15)
+        except urllib.error.HTTPError as error:
+            if not request.has_header("Authorization"):
+                raise
+            raise urllib.error.HTTPError(
+                request.full_url, error.code, "Index request failed", error.headers, error.fp
+            ) from None
 
     def read(self, url: str, *, limit: int, accept: str | None = None) -> bytes:
         """Read a bounded response from the index or an artifact host."""

@@ -57,6 +57,15 @@ Set index names and Simple API URLs in the project or workspace root. Evok
 prefers JSON listings and also accepts HTML listings with SHA-256 artifact
 links. Yanked and incompatible files are skipped in either format.
 
+For a private mirror that uses HTTP Basic authentication, pass
+`EVOK_INDEX_CREDENTIALS` through your shell or secret manager. Its value is a
+JSON object keyed by the full index URL with a trailing slash. Each key maps to
+an object with string `username` and `password` fields. The selected index's
+credentials apply to HTTPS requests under that URL's origin and path, including
+same-scope redirects and artifact files served under that path. Artifact hosts
+and paths outside the index receive anonymous requests. Loopback HTTP is
+available for disposable local fixtures.
+
 ```toml
 [tool.evok.indexes]
 internal = "https://packages.example.org/simple/"
