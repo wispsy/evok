@@ -71,6 +71,62 @@ def test_standalone_script_keeps_in_process_arguments(tmp_path, capsys, monkeypa
     assert sys.argv is original
 
 
+def test_inline_script_runs_from_an_isolated_reusable_lock(wheel_index, tmp_path, capfd):
+    wheel_index.add("example-pkg", "1.0")
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "parent"\ndependencies = ["missing-parent-dependency"]\n',
+        encoding="utf-8",
+    )
+    script = tmp_path / "standalone.py"
+    source = (
+        "# coding: latin-1\n"
+        "# /// script\n"
+        '# dependencies = ["example-pkg==1.0"]\n'
+        '# requires-python = ">=3.11"\n'
+        "#\n"
+        "# [tool.example]\n"
+        '# encoding = "café"\n'
+        "# ///\n"
+        "import sys\n"
+        "from example_pkg import main\n"
+        "main()\n"
+        "print(sys.argv[1:])\n"
+        "print(sys.prefix)\n"
+        "raise SystemExit(7)\n"
+    )
+    script.write_text(source, encoding="latin-1")
+    command = ["run", "--index-url", wheel_index.url, str(script), "--flag"]
+    assert main(command) == 7
+    installed = capfd.readouterr().out.splitlines()
+    assert installed[:2] == ["installed from a wheel", "['--flag']"]
+    assert wheel_index.requests
+    assert not (tmp_path / "evok.lock").exists()
+    assert not (tmp_path / ".evok").exists()
+
+    wheel_index.requests.clear()
+    wheel_index.responses.clear()
+    wheel_index.files.clear()
+    script.write_text(source.replace("print(sys.prefix)", "print(sys.prefix)  # edited"), encoding="latin-1")
+    assert main(command) == 7
+    assert capfd.readouterr().out.splitlines() == installed
+    assert not wheel_index.requests
+
+    script.write_text(source.replace("example-pkg==1.0", "example-pkg==2.0"), encoding="latin-1")
+    assert main(command) == 1
+    assert "example-pkg" in capfd.readouterr().err
+
+
+def test_inline_script_rejects_duplicate_metadata_and_incompatible_python(tmp_path, capsys):
+    script = tmp_path / "inline.py"
+    block = "# /// script\n# dependencies = []\n# ///\n"
+    script.write_text(block + "\n" + block, encoding="utf-8")
+    assert main(["run", str(script)]) == 1
+    assert "Multiple inline 'script' blocks" in capsys.readouterr().err
+    script.write_text('# /// script\n# requires-python = ">=99"\n# ///\n', encoding="utf-8")
+    assert main(["run", str(script)]) == 1
+    assert "Script requires Python >=99" in capsys.readouterr().err
+
+
 def test_exec_runs_installed_tools_and_keeps_the_caller_directory(
     wheel_index, tmp_path, capfd, monkeypatch
 ):
