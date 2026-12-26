@@ -111,7 +111,9 @@ def metadata_snapshot(read, *, prefix: str = "") -> tuple:
     return fields, {group: dict(entries[group]) for group in entries.sections()}
 
 
-def prepared_metadata(project: Path, outside: Path, python: Path, backend: str) -> Path:
+def prepared_metadata(
+    project: Path, outside: Path, python: Path, backend: str, *, target: str = "wheel",
+) -> Path:
     prepared = outside / "prepared-metadata"
     output = outside / "prepared-dist"
     prepared.mkdir()
@@ -125,10 +127,11 @@ def prepared_metadata(project: Path, outside: Path, python: Path, backend: str) 
                 "os.environ['PATH'] = scripts + os.pathsep + os.environ.get('PATH', ''); "
                 "backend = importlib.import_module(sys.argv[1]); "
                 "metadata = pathlib.Path(sys.argv[2]); "
-                "dist_info = backend.prepare_metadata_for_build_wheel(str(metadata)); "
-                "backend.build_wheel(sys.argv[3], metadata_directory=str(metadata / dist_info))"
+                "target = sys.argv[4]; "
+                "dist_info = getattr(backend, 'prepare_metadata_for_build_' + target)(str(metadata)); "
+                "getattr(backend, 'build_' + target)(sys.argv[3], metadata_directory=str(metadata / dist_info))"
             ),
-            backend, str(prepared), str(output),
+            backend, str(prepared), str(output), target,
         ],
         project,
     )
@@ -140,6 +143,63 @@ def prepared_metadata(project: Path, outside: Path, python: Path, backend: str) 
                 name = path.relative_to(prepared).as_posix()
                 assert archive.read(name) == path.read_bytes(), name
     return dist_info
+
+
+def qualify_editable(project: Path, outside: Path, python: Path) -> None:
+    config = project / "pyproject.toml"
+    source = project / "src/fixtures/build_fixture"
+    data = source / "data.txt"
+    command = python.parent / ("build-fixture.exe" if os.name == "nt" else "build-fixture")
+    pip = [str(python), "-I", "-m", "pip", "--disable-pip-version-check"]
+
+    def install():
+        env = os.environ | {
+            "PATH": str(python.parent) + os.pathsep + os.environ.get("PATH", os.defpath),
+        }
+        subprocess.run(
+            [*pip, "install", "--no-index", "--no-deps", "--no-build-isolation", "-e", str(project)],
+            cwd=outside, env=env, check=True, timeout=180,
+        )
+
+    def check(expected_output, version, entry_point):
+        result = subprocess.run(
+            [str(command)], cwd=outside, check=True, capture_output=True, text=True, timeout=15
+        )
+        assert result.stdout.strip() == expected_output
+        run(
+            [
+                str(python), "-I", "-c",
+                (
+                    "import sys; from importlib.metadata import distribution; "
+                    "dist = distribution('build-fixture'); assert dist.version == sys.argv[1]; "
+                    "entry, = dist.entry_points.select(group='console_scripts', name='build-fixture'); "
+                    "assert entry.value == 'fixtures.build_fixture:' + sys.argv[2]; "
+                    "assert entry.load().__module__ == 'fixtures.build_fixture'"
+                ),
+                version, entry_point,
+            ],
+            outside,
+        )
+
+    data.write_text("regular source edit", encoding="utf-8")
+    check("fixture installed", "1.0", "main")
+    data.write_text("fixture installed", encoding="utf-8")
+    install()
+    check("fixture installed", "1.0", "main")
+    data.write_text("editable data", encoding="utf-8")
+    implementation = source / "__init__.py"
+    with implementation.open("a", encoding="utf-8") as stream:
+        stream.write("\ndef replacement():\n    print('updated entry point')\n")
+    config.write_text(
+        config.read_text(encoding="utf-8")
+        .replace('version = "1.0"', 'version = "1.1"')
+        .replace('build-fixture = "fixtures.build_fixture:main"',
+                 'build-fixture = "fixtures.build_fixture:replacement"'),
+        encoding="utf-8",
+    )
+    check("editable data", "1.0", "main")
+    install()
+    check("updated entry point", "1.1", "replacement")
 
 
 def compare_reference(
@@ -165,8 +225,13 @@ def compare_reference(
         for source, backend in ((project, "evok_build.backend"), (reference, "uv_build")):
             case = outside / backend
             case.mkdir()
-            dist_info = prepared_metadata(source, case, python, backend)
-            assert metadata_snapshot(lambda name, root=dist_info: (root / name).read_bytes()) == left
+            for target in ("wheel", "editable"):
+                mode = case / target
+                mode.mkdir()
+                dist_info = prepared_metadata(source, mode, python, backend, target=target)
+                assert metadata_snapshot(
+                    lambda name, root=dist_info: (root / name).read_bytes()
+                ) == left
 
     sources = []
     for folder in (output, reference_output):
@@ -180,6 +245,11 @@ def compare_reference(
                     files[name] = source.extractfile(entry).read()
             sources.append(files)
     assert sources[0] == sources[1]
+    if python is not None:
+        pip = [str(python), "-I", "-m", "pip", "--disable-pip-version-check"]
+        run([*pip, "install", "--no-index", "--no-deps", str(reference_output / suffix)], outside)
+        qualify_editable(reference, outside, python)
+        run([*pip, "uninstall", "--yes", "build-fixture"], outside)
 
 
 def qualify_layouts(outside: Path, options: list[str], *, reference: bool) -> None:
@@ -335,22 +405,7 @@ def main():
                 ],
                 outside,
             )
-            run(
-                [
-                    *pip,
-                    "install",
-                    *offline,
-                    "--force-reinstall",
-                    "--editable",
-                    str(project),
-                ],
-                outside,
-            )
-            (package / "data.txt").write_text("editable source", encoding="utf-8")
-            result = subprocess.run(
-                [str(command)], cwd=outside, check=True, capture_output=True, text=True, timeout=15
-            )
-            assert result.stdout.strip() == "editable source"
+            qualify_editable(project, outside, python)
         print(f"Qualified {artifact.name}")
 
 
