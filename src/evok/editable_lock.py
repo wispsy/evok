@@ -6,12 +6,12 @@ import hashlib
 import json
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from evok.filesystem import walk_paths
 from evok.index import WheelFile
-from evok.metadata import _validate_index_url
+from evok.metadata import PyPISimpleClient, _validate_index_url
 from evok.project import Project
 from evok.resolver import canonical_name
 from evok.wheel_tags import WheelName
@@ -31,7 +31,7 @@ class EditableBuildLock:
     build: tuple[WheelFile, ...]
 
     @classmethod
-    def read(cls, data: object) -> EditableBuildLock:
+    def read(cls, data: object, *, named: bool = False) -> EditableBuildLock:
         if not isinstance(data, dict) or set(data) != set(cls.__dataclass_fields__):
             raise ValueError("Invalid declared editable lock record")
         if not isinstance(data["metadata_sha256"], str) or not _DIGEST.fullmatch(
@@ -45,8 +45,8 @@ class EditableBuildLock:
         requires_python = data["requires_python"]
         if requires_python is not None and not isinstance(requires_python, str):
             raise ValueError("Invalid editable Python requirement")
-        bootstrap = _read_build_wheels(data["bootstrap"])
-        build = _read_build_wheels(data["build"])
+        bootstrap = _read_build_wheels(data["bootstrap"], named=named)
+        build = _read_build_wheels(data["build"], named=named)
         if not set(bootstrap) <= set(build):
             raise ValueError("Editable bootstrap wheels must appear in the full build environment")
         return cls(
@@ -55,14 +55,26 @@ class EditableBuildLock:
         )
 
 
-def _read_build_wheels(data: object) -> tuple[WheelFile, ...]:
+    def record(self) -> dict:
+        result = asdict(self)
+        for field in ("bootstrap", "build"):
+            for wheel in result[field]:
+                if wheel["index_url"] is None:
+                    del wheel["index_url"]
+        return result
+
+
+def _read_build_wheels(data: object, *, named: bool) -> tuple[WheelFile, ...]:
     if not isinstance(data, list):
         raise TypeError("Invalid editable build wheel list")
     selected = {}
     for row in data:
+        fields = {"filename", "url", "sha256", "metadata_sha256", "direct"}
+        if named and isinstance(row, dict) and "index_url" in row:
+            fields.add("index_url")
         if (
             not isinstance(row, dict)
-            or set(row) != {"filename", "url", "sha256", "metadata_sha256", "direct"}
+            or set(row) != fields
             or row["direct"] is not False
             or any(not isinstance(value, str) for key, value in row.items() if key != "direct")
         ):
@@ -75,6 +87,8 @@ def _read_build_wheels(data: object) -> tuple[WheelFile, ...]:
         ):
             raise ValueError("Invalid editable build wheel identity")
         _validate_index_url(wheel.url)
+        if wheel.index_url is not None and PyPISimpleClient(wheel.index_url).index_url != wheel.index_url:
+            raise ValueError("Invalid named index URL for an editable build wheel")
         name = canonical_name(filename.distribution)
         if name in selected:
             raise ValueError(f"Duplicate editable build wheel for {name}")

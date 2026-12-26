@@ -15,6 +15,7 @@ from evok_build._paths import glob_paths
 from evok.dependency_groups import project_requirements
 from evok.index import LocalDirectorySource, LocalWheelSource
 from evok.markers import marker_applies
+from evok.metadata import PyPISimpleClient
 from evok.pep440 import BitPackedVersion
 from evok.project import Project
 from evok.resolver import Requirement, canonical_name, dependency_name
@@ -41,17 +42,38 @@ def _workspace_table(project: Project) -> Mapping | None:
     return table
 
 
+@dataclass(frozen=True)
+class NamedIndexSource:
+    name: str
+
+
+SourceClaim = str | LocalWheelSource | LocalDirectorySource | NamedIndexSource
+
+
+def declared_indexes(project: Project) -> dict[str, str]:
+    table = _settings(project).get("indexes", {})
+    if not isinstance(table, Mapping):
+        raise TypeError("[tool.evok.indexes] must map index names to Simple API URLs")
+    indexes = {}
+    for name, url in table.items():
+        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]*", name) or not isinstance(url, str):
+            raise ValueError(f"Invalid named index: {name!r}")
+        indexes[name] = PyPISimpleClient(url).index_url
+    return indexes
+
+
 def _source_location(value: str, project: Project, root: Path | None) -> str:
     path = Path(value)
-    return (
+    normalized = (
         os.path.normpath(path) if path.is_absolute()
         else os.path.relpath(project.root / path, root or project.root)
     )
+    return Path(normalized).as_posix()
 
 
 def declared_sources(
     project: Project, projects: Mapping[str, Project], *, root: Path | None = None
-) -> dict[str, str | LocalWheelSource | LocalDirectorySource]:
+) -> dict[str, SourceClaim]:
     """Read and validate source claims in a project."""
     sources = _settings(project).get("sources", {})
     if not isinstance(sources, Mapping):
@@ -83,6 +105,9 @@ def declared_sources(
         if not isinstance(source, Mapping) or len(source) != 1:
             raise ValueError(f"Source {name!r} must declare workspace, index, a directory, or a hashed wheel")
         kind, enabled = next(iter(source.items()))
+        if kind == "index" and isinstance(enabled, str) and enabled:
+            claims[normalized] = NamedIndexSource(enabled)
+            continue
         if kind not in {"workspace", "index"} or enabled is not True:
             raise ValueError(f"Source {name!r} must declare workspace = true or index = true")
         if kind == "workspace" and normalized not in projects:
@@ -175,7 +200,7 @@ class Workspace:
 
     root_project: Project
     projects: Mapping[str, Project]
-    sources: Mapping[str, str | LocalWheelSource | LocalDirectorySource]
+    sources: Mapping[str, SourceClaim]
     source_policy: str
 
     @property
@@ -222,6 +247,8 @@ class Workspace:
                     for member in projects.values():
                         if member.root == project.root:
                             continue
+                        if "indexes" in _settings(member):
+                            raise ValueError(f"Declare named indexes in the workspace root: {member.root}")
                         for name, kind in declared_sources(member, projects, root=project.root).items():
                             if sources.setdefault(name, kind) != kind:
                                 raise ValueError(f"Conflicting workspace source declarations for {name}")

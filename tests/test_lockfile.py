@@ -1,11 +1,13 @@
 import json
 from dataclasses import replace
+from urllib.error import HTTPError
 
 import pytest
 
 from evok.cli import main
 from evok.lockfile import LOCK_NAME, Lockfile, plan_lock, plan_sync
 from evok.markers import marker_environment
+from evok.project_env import ProjectEnvironments
 from evok.targets import ResolutionTarget
 
 
@@ -44,6 +46,96 @@ def test_lock_is_deterministic_and_sync_consumes_only_artifacts(wheel_index, tmp
     assert "stale" in capsys.readouterr().err
 
 
+@pytest.fixture
+def named_indexes(wheel_index, tmp_path, monkeypatch):
+    from evok.metadata import PyPISimpleClient
+
+    alternate = type(wheel_index)(tmp_path / "alternate")
+    alternate.url = "https://other.example.test/simple/"
+    original = PyPISimpleClient.__init__
+
+    def setup(client, url=wheel_index.url):
+        original(client, url)
+        if client.index_url == alternate.url:
+            client._opener.open = alternate.open
+
+    monkeypatch.setattr(PyPISimpleClient, "__init__", setup)
+    return wheel_index, alternate
+
+
+def test_named_indexes_pin_first_match_and_replay_original_artifacts(named_indexes, tmp_path):
+    first, second = named_indexes
+    old_wheel = first.add("shared", "1.0")
+    new_wheel = second.add("shared", "2.0")
+    fallback_wheel = second.add("fallback", "3.0")
+    config = tmp_path / "pyproject.toml"
+    project = """[project]
+name = "consumer"
+dependencies = ["shared", "fallback"]
+"""
+    config.write_text(project + f'[tool.evok.indexes]\nfirst = "{first.url}"\nsecond = "{second.url}"\n')
+    lock_path = tmp_path / LOCK_NAME
+    assert main(["lock", str(tmp_path)]) == 0
+    archive = lock_path.read_text()
+    records = {wheel.url: wheel.index_url for wheel in Lockfile.from_json(archive).wheels}
+    assert json.loads(archive)["version"] == 8
+    assert records == {old_wheel: first.url, fallback_wheel: second.url}
+    assert second.url + "shared/" not in second.requests
+    assert first.url + "fallback/" in first.requests
+
+    with config.open("a") as stream:
+        stream.write('[tool.evok.sources]\nshared = { index = "second" }\n')
+    assert main(["lock", str(tmp_path)]) == 0
+    archive = lock_path.read_text()
+    records = {wheel.url: wheel.index_url for wheel in Lockfile.from_json(archive).wheels}
+    assert records == {new_wheel: second.url, fallback_wheel: second.url}
+    assert Lockfile.from_json(archive).to_json() == archive
+
+    config.write_text(config.read_text().replace(second.url, "https://changed.example.test/simple/"))
+    first.requests.clear()
+    second.requests.clear()
+    assert main(["sync", str(tmp_path)]) == 0
+    assert not first.requests
+    assert set(second.requests) == {new_wheel, fallback_wheel}
+    assert lock_path.read_text() == archive
+
+
+def test_named_index_errors_never_fall_through_to_overlapping_package(
+    named_indexes, tmp_path, monkeypatch, capsys,
+):
+    first, second = named_indexes
+    second.add("shared", "2.0")
+    first.add("shared", "1.0", **{"requires-python": ">=99"})
+    config = tmp_path / "pyproject.toml"
+    body = (
+        '[project]\nname = "consumer"\ndependencies = ["shared"]\n'
+        f'[tool.evok.indexes]\nfirst = "{first.url}"\nsecond = "{second.url}"\n'
+    )
+    config.write_text(body)
+    args = ["lock", str(tmp_path)]
+    assert main(args) == 1
+    assert not second.requests
+    assert not (tmp_path / LOCK_NAME).exists()
+
+    first.files.clear()
+    config.write_text(body + '[tool.evok.sources]\nshared = { index = "first" }\n')
+    assert main(args) == 1
+    assert not second.requests
+
+    def unavailable(request, timeout):
+        raise HTTPError(request.full_url, 503, "Fixture unavailable", {}, None)
+
+    monkeypatch.setattr(first, "open", unavailable)
+    config.write_text(body)
+    assert main(args) == 1
+    assert "503" in capsys.readouterr().err
+    assert not second.requests
+
+    config.write_text(body + '[tool.evok.sources]\nshared = { index = "typo" }\n')
+    assert main(args) == 1
+    assert "Unknown index 'typo' for shared" in capsys.readouterr().err
+
+
 def test_sync_rejects_wrong_target_and_malformed_artifact(wheel_index, tmp_path, capsys):
     wheel_index.add("example-pkg", "1.0")
     (tmp_path / "pyproject.toml").write_text(
@@ -62,7 +154,7 @@ def test_sync_rejects_wrong_target_and_malformed_artifact(wheel_index, tmp_path,
     path.write_text(json.dumps(wrong))
     assert main(["sync", str(tmp_path)]) == 1
     assert "Invalid wheel filename" in capsys.readouterr().err
-    assert not (tmp_path / ".evok").exists()
+    assert ProjectEnvironments(tmp_path).active() is None
 
 
 def test_dependency_groups_are_selected_and_replayed(wheel_index, tmp_path, capsys):
@@ -162,9 +254,8 @@ def test_direct_wheel_provenance_is_locked_and_installed(wheel_index, tmp_path):
     lock = Lockfile.from_json((tmp_path / LOCK_NAME).read_text())
     assert lock.wheels[0].direct and lock.wheels[0].sha256 == digest
     assert main(["sync", str(tmp_path)]) == 0
-    origin = next(
-        (tmp_path / ".evok" / "venv").glob("lib/python*/site-packages/*.dist-info/direct_url.json")
-    )
+    environment = ProjectEnvironments(tmp_path).active()
+    origin = next(environment.rglob("*.dist-info/direct_url.json"))
     assert json.loads(origin.read_text()) == {
         "url": url,
         "archive_info": {"hashes": {"sha256": digest}},
@@ -196,6 +287,9 @@ def test_locked_local_wheel_relocation_and_remapping(wheel_index, tmp_path, abso
     entry, = json.loads(contents)["wheels"]
     assert entry["path"] == logical_path.as_posix()
     assert "url" not in entry
+    legacy = json.loads(contents)
+    legacy["wheels"][0]["path"] = str(logical_path)
+    assert Lockfile.from_json(json.dumps(legacy)).to_json() == contents
     moved_root = root.rename(tmp_path / "moved-project")
     if absolute:
         moved_wheel = wheel_directory.rename(tmp_path / "moved-external") / wheel.name
@@ -209,22 +303,26 @@ def test_locked_local_wheel_relocation_and_remapping(wheel_index, tmp_path, abso
         moved_wheel = moved_root / logical_path
     assert main(["sync", str(moved_root)]) == 0
     assert (moved_root / LOCK_NAME).read_text() == contents
-    installed = next(
-        (moved_root / ".evok/venv").glob("lib/python*/site-packages/*.dist-info/direct_url.json")
-    )
+    store = ProjectEnvironments(moved_root)
+    previous = store.active()
+    installed = next(previous.rglob("*.dist-info/direct_url.json"))
     assert json.loads(installed.read_text())["url"] == moved_wheel.resolve().as_uri()
     assert not wheel_index.requests
-    previous = (moved_root / ".evok/venv").resolve()
     moved_wheel.write_bytes(b"substituted artifact")
     assert main(["sync", str(moved_root)]) == 1
-    assert (moved_root / ".evok/venv").resolve() == previous
+    assert store.active() == previous
     assert (moved_root / LOCK_NAME).read_text() == contents
     if not absolute:
         moved_wheel.unlink()
         other = tmp_path / wheel.name
         other.write_bytes(content)
-        moved_wheel.symlink_to(other)
-        assert main(["sync", str(moved_root)]) == 1
+        try:
+            moved_wheel.symlink_to(other)
+        except OSError as error:
+            if getattr(error, "winerror", None) != 1314:
+                raise
+        else:
+            assert main(["sync", str(moved_root)]) == 1
     assert not wheel_index.requests
 
 
