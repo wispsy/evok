@@ -8,8 +8,11 @@ import shutil
 import stat
 import tarfile
 import tempfile
+import zipfile
+import zlib
 from contextvars import ContextVar
 from dataclasses import replace
+from functools import partial
 from pathlib import Path, PurePosixPath
 
 from evok.artifact_cache import ArtifactCache
@@ -123,41 +126,68 @@ def prepare_directory(
         _ACTIVE_SOURCES.reset(token)
 
 
+def _archive_members(archive):
+    if isinstance(archive, zipfile.ZipFile):
+        for member in archive.infolist():
+            mode = member.external_attr >> 16 if member.create_system == 3 else 0
+            directory = member.is_dir()
+            expected_type = stat.S_IFDIR if directory else stat.S_IFREG
+            if (
+                stat.S_IFMT(mode) not in (0, expected_type)
+                or member.flag_bits & 1
+                or "\x00" in member.orig_filename
+            ):
+                raise BuildError(f"Unsupported source distribution member: {member.orig_filename!r}")
+            yield (
+                member.orig_filename, member.file_size, mode, directory,
+                partial(archive.open, member),
+            )
+    else:
+        for member in archive:
+            if not (member.isfile() or member.isdir()):
+                raise BuildError(f"Unsupported source distribution member: {member.name!r}")
+            yield (
+                member.name, member.size, member.mode, member.isdir(),
+                partial(archive.extractfile, member),
+            )
+
+
 def _extract(content: bytes, filename: str, destination: Path) -> Path:
-    root = filename.removesuffix(".tar.gz")
+    is_zip = filename.endswith(".zip")
+    root = filename[:-4] if is_zip else filename.removesuffix(".tar.gz")
     members = set()
     spelling = {}
     size = 0
     try:
-        with tarfile.open(fileobj=io.BytesIO(content), mode="r|gz") as archive:
-            for member in archive:
-                name = PurePosixPath(member.name)
-                size += member.size
+        stream = io.BytesIO(content)
+        with (zipfile.ZipFile(stream) if is_zip else tarfile.open(fileobj=stream, mode="r|gz")) as archive:
+            for filename_in_archive, member_size, mode, directory, open_member in _archive_members(archive):
+                name = PurePosixPath(filename_in_archive)
+                size += member_size
                 if (
                     name.is_absolute() or not name.parts or name.parts[0] != root
-                    or ".." in name.parts or "\\" in member.name or name in members
-                    or member.size < 0 or size > _EXPANDED_LIMIT or len(members) >= _ENTRY_LIMIT
-                    or not (member.isfile() or member.isdir())
-                    or (name.parts[-1] == "PKG-INFO" and member.size > 4 * 1024**2)
+                    or ".." in name.parts or "\\" in filename_in_archive or name in members
+                    or member_size < 0 or size > _EXPANDED_LIMIT or len(members) >= _ENTRY_LIMIT
+                    or (name.parts[-1] == "PKG-INFO" and member_size > 4 * 1024**2)
                 ):
-                    raise BuildError(f"Unsupported source distribution member: {member.name!r}")
+                    raise BuildError(f"Unsupported source distribution member: {filename_in_archive!r}")
                 if os.name == "nt":
                     for part in name.parts:
                         validate_windows_component(part)
                     for path in (*name.parents, name):
                         text = path.as_posix()
                         if spelling.setdefault(text.casefold(), text) != text:
-                            raise BuildError(f"Conflicting Windows source path: {member.name!r}")
+                            raise BuildError(f"Conflicting Windows source path: {filename_in_archive!r}")
                 members.add(name)
                 target = destination.joinpath(*name.parts)
-                if member.isdir():
+                if directory:
                     target.mkdir(parents=True, exist_ok=True)
                 else:
                     target.parent.mkdir(parents=True, exist_ok=True)
-                    with archive.extractfile(member) as source, target.open("xb") as out:
+                    with open_member() as source, target.open("xb") as out:
                         shutil.copyfileobj(source, out)
-                    target.chmod(0o644 | member.mode & 0o111)
-    except (tarfile.TarError, OSError) as error:
+                    target.chmod(0o644 | mode & 0o111)
+    except (tarfile.TarError, zipfile.BadZipFile, zlib.error, OSError, NotImplementedError) as error:
         raise BuildError(f"Cannot safely extract source distribution {filename}: {error}") from error
     project = destination / root
     for required in ("PKG-INFO", "pyproject.toml"):

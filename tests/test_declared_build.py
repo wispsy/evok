@@ -4,6 +4,7 @@ import json
 import shutil
 import subprocess
 import tarfile
+import zipfile
 from pathlib import Path
 from venv import EnvBuilder
 
@@ -295,6 +296,54 @@ def test_sdist_rejects_links_before_backend_execution(wheel_index, tmp_path, cap
         link.linkname = "../outside"
         archive.addfile(link)
     wheel_index.offer("example", "example-1.0.tar.gz", buffer.getvalue(), sidecar=False)
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "consumer"\ndependencies = ["example"]\n'
+    )
+    assert main(["lock", str(tmp_path), "--index-url", wheel_index.url]) == 1
+    assert "Unsupported source distribution member" in capsys.readouterr().err
+    assert not (tmp_path / "evok.lock").exists()
+
+
+@pytest.mark.parametrize("direct", [False, True])
+def test_zip_source_dependency_locks_and_replays(wheel_index, tmp_path, direct, capsys):
+    source = tmp_path / "example-1.0"
+    _project(source, "from evok_build.backend import build_wheel\n")
+    (source / "PKG-INFO").write_text(
+        "Metadata-Version: 2.4\nName: example\nVersion: 1.0\n", encoding="utf-8",
+    )
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for file in sorted(source.rglob("*.py")) + [source / "PKG-INFO", source / "pyproject.toml"]:
+            archive.write(file, file.relative_to(tmp_path).as_posix())
+    content = buffer.getvalue()
+    filename = "example-1.0.zip"
+    url = wheel_index.offer("example", filename, content, sidecar=False)
+    digest = wheel_index.digest(content)
+    requirement = f"example @ {url}#sha256={digest}" if direct else "example"
+    root = tmp_path / "consumer"
+    root.mkdir()
+    (root / "pyproject.toml").write_text(
+        f'[project]\nname = "consumer"\ndependencies = {json.dumps([requirement])}\n'
+    )
+    wheel_index.responses[url] = content + b"changed"
+    assert main(["lock", str(root), "--index-url", wheel_index.url]) == 1
+    assert "SHA256 mismatch" in capsys.readouterr().err
+    assert not (root / "evok.lock").exists()
+    wheel_index.responses[url] = content
+    assert main(["lock", str(root), "--index-url", wheel_index.url]) == 0
+    (wheel,) = json.loads((root / "evok.lock").read_text())["wheels"]
+    assert wheel["source"] == {"filename": filename, "url": url, "sha256": digest}
+    wheel_index.responses.clear()
+    wheel_index.requests.clear()
+    assert main(["sync", str(root)]) == 0
+    assert not wheel_index.requests
+
+
+def test_zip_source_requires_a_matching_root(wheel_index, tmp_path, capsys):
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("unwrapped/pyproject.toml", "[project]\n")
+    wheel_index.offer("example", "example-1.0.zip", buffer.getvalue(), sidecar=False)
     (tmp_path / "pyproject.toml").write_text(
         '[project]\nname = "consumer"\ndependencies = ["example"]\n'
     )

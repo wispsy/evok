@@ -140,8 +140,9 @@ provenance in the installed distribution.
 
 ### Source distribution dependencies
 
-Evok resolves hash-identified PEP 625 `.tar.gz` sources from a JSON
-Simple index. To select a particular archive, use a direct requirement
+Evok resolves hash-identified PEP 625 `.tar.gz` sources and legacy `.zip`
+source archives from a JSON Simple index. Both formats require one top-level
+directory matching the archive basename. To select a particular archive, use a direct requirement
 with its SHA256 fragment. The archive must contain `pyproject.toml`
 with a declared PEP 517 backend and matching `PKG-INFO`. Evok checks
 archive paths, rejects links and special files, and resolves runtime
