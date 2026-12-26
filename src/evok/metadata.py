@@ -201,14 +201,18 @@ class PyPISimpleClient:
         self.index_url = index_url.rstrip("/") + "/"
         self._opener = urllib.request.build_opener(_IndexRedirectHandler())
 
-    def read(self, url: str, *, limit: int, accept: str | None = None) -> bytes:
-        """Read a bounded response from the index or an artifact host."""
+    def open_response(self, url: str, *, accept: str | None = None):
+        """Open a response through the index client's URL and redirect policy."""
         _validate_index_url(url)
         headers = {"User-Agent": "evok"}
         if accept is not None:
             headers["Accept"] = accept
         request = urllib.request.Request(url, headers=headers)
-        with self._opener.open(request, timeout=15) as response:
+        return self._opener.open(request, timeout=15)
+
+    def read(self, url: str, *, limit: int, accept: str | None = None) -> bytes:
+        """Read a bounded response from the index or an artifact host."""
+        with self.open_response(url, accept=accept) as response:
             content = response.read(limit + 1)
         if len(content) > limit:
             raise ValueError(f"Index response exceeds {limit} bytes")

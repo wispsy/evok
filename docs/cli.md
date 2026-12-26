@@ -514,6 +514,10 @@ Cache reads revalidate the wheel’s hash and refresh its last-used time. The
 default directory is `~/.cache/evok/artifacts/sha256`, under `EVOK_CACHE_DIR`
 when set.
 
+Remote wheel downloads stream through a temporary file and enter the cache
+after SHA256 verification. The default limit is 64 MiB per remote wheel.
+Set `EVOK_MAX_WHEEL_BYTES` to a positive integer to change that limit.
+
 ```bash
 ev cache info
 ev cache prune --dry-run

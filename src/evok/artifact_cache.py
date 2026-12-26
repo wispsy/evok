@@ -3,20 +3,25 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import os
 import re
+import shutil
 import stat
 import tempfile
 import time
 from collections.abc import Callable
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import BinaryIO
 
 from evok.cache import default_cache_dir
 from evok.filesystem import is_redirect, open_regular
 from evok.project_files import project_mutex
 
 _DIGEST = re.compile(r"[0-9a-f]{64}")
+_CHUNK_BYTES = 256 * 1024
 
 
 @dataclass(frozen=True)
@@ -39,6 +44,15 @@ class ArtifactCache:
 
     def fetch(self, digest: str, *, limit: int, label: str, download: Callable[[], bytes]) -> bytes:
         """Reuse verified bytes or fetch and atomically cache a verified download."""
+        return self.fetch_stream(
+            digest, limit=limit, label=label, download=lambda: io.BytesIO(download()),
+        )
+
+    def fetch_stream(
+        self, digest: str, *, limit: int, label: str,
+        download: Callable[[], AbstractContextManager[BinaryIO]],
+    ) -> bytes:
+        """Stage a bounded stream and publish it in the cache after verification."""
         if not _DIGEST.fullmatch(digest):
             raise ValueError("Wheel artifact cache requires a SHA256 digest")
         path = self.directory / (digest + ".whl")
@@ -53,17 +67,28 @@ class ArtifactCache:
             # A read-only or unavailable cache does not prevent installation.
             pass
 
-        content = download()
-        if len(content) > limit or hashlib.sha256(content).hexdigest() != digest:
-            raise ValueError(f"SHA256 mismatch or size limit exceeded for {label}")
-        try:
-            self._check_location()
-            self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-            with project_mutex(self.directory):
-                self._store(path, content)
-        except OSError:
-            pass
-        return content
+        with tempfile.TemporaryFile() as staged:
+            size = 0
+            checksum = hashlib.sha256()
+            with download() as source:
+                while chunk := source.read(min(_CHUNK_BYTES, limit - size + 1)):
+                    size += len(chunk)
+                    if size > limit:
+                        raise ValueError(f"Wheel exceeds {limit} bytes: {label}")
+                    checksum.update(chunk)
+                    staged.write(chunk)
+            if checksum.hexdigest() != digest:
+                raise ValueError(f"SHA256 mismatch for {label}")
+            staged.seek(0)
+            try:
+                self._check_location()
+                self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+                with project_mutex(self.directory):
+                    self._store(path, staged)
+            except OSError:
+                pass
+            staged.seek(0)
+            return staged.read()
 
     def _read(self, path: Path, digest: str, limit: int) -> bytes | None:
         try:
@@ -83,7 +108,7 @@ class ArtifactCache:
             pass
         return content
 
-    def _store(self, path: Path, content: bytes) -> None:
+    def _store(self, path: Path, content: BinaryIO) -> None:
         if is_redirect(path):
             return
         temporary = None
@@ -92,7 +117,7 @@ class ArtifactCache:
                 dir=self.directory, prefix=".wheel-", delete=False
             ) as stream:
                 temporary = Path(stream.name)
-                stream.write(content)
+                shutil.copyfileobj(content, stream, _CHUNK_BYTES)
             temporary.replace(path)
         finally:
             if temporary is not None:

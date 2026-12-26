@@ -72,11 +72,18 @@ class WheelFile:
     index_url: str | None = None
 
     def download(self, client: PyPISimpleClient) -> bytes:
-        content = ArtifactCache().fetch(
+        setting = os.environ.get("EVOK_MAX_WHEEL_BYTES", str(_WHEEL_LIMIT))
+        try:
+            limit = int(setting)
+        except ValueError:
+            raise ValueError("EVOK_MAX_WHEEL_BYTES must be a positive integer") from None
+        if limit < 1:
+            raise ValueError("EVOK_MAX_WHEEL_BYTES must be a positive integer")
+        content = ArtifactCache().fetch_stream(
             self.sha256,
-            limit=_WHEEL_LIMIT,
+            limit=limit,
             label=self.filename,
-            download=lambda: client.read(self.url, limit=_WHEEL_LIMIT),
+            download=lambda: client.open_response(self.url),
         )
         if self.metadata_sha256 is not None:
             actual = hashlib.sha256(_wheel_metadata(content)).hexdigest()
