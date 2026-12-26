@@ -121,6 +121,9 @@ class Builder:
             raise ValueError(
                 f"Dynamic project metadata is unsupported: {', '.join(metadata.dynamic)}"
             )
+        for group, table in (("console_scripts", "scripts"), ("gui_scripts", "gui-scripts")):
+            if group in metadata.entry_points:
+                raise ValueError(f"Use [project.{table}] instead of [project.entry-points.{group}]")
         self.module_name = re.sub(r"[-_.]+", "_", metadata.name).lower()
         self.version = normalize_version(metadata.version)
         self.stem = f"{self.module_name}-{self.version}"

@@ -351,7 +351,14 @@ def main():
                     str(python),
                     "-I",
                     "-c",
-                    "import evok_build, importlib.util; assert importlib.util.find_spec('evok') is None",
+                    (
+                        "import evok_build.backend; "
+                        "from importlib.metadata import distribution; "
+                        "from importlib.util import find_spec; "
+                        "assert not distribution('evok-build').requires; "
+                        "assert all(find_spec(module) is None for module in "
+                        "('evok', 'packaging', 'PyInstaller', 'nuitka'))"
+                    ),
                 ],
                 outside,
             )
