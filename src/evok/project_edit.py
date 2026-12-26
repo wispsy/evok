@@ -33,31 +33,31 @@ class DependencyEdit:
     path: Path
     before: str
     after: str
+    encoding: str = "utf-8"
 
     def preview(self) -> str:
         return "".join(
             difflib.unified_diff(
                 self.before.splitlines(keepends=True),
                 self.after.splitlines(keepends=True),
-                fromfile="pyproject.toml",
-                tofile="pyproject.toml",
+                fromfile=self.path.name,
+                tofile=self.path.name,
             )
         )
 
     def execute(self) -> bool:
         with project_mutex(self.path.parent):
-            if self.path.read_bytes() != self.before.encode():
-                raise ValueError("pyproject.toml changed after this edit was planned")
+            if self.path.read_bytes() != self.before.encode(self.encoding):
+                raise ValueError(f"{self.path.name} changed after this edit was planned")
             if self.before == self.after:
                 return False
-            replace_project_file(self.path, self.after.encode())
+            replace_project_file(self.path, self.after.encode(self.encoding))
         return True
 
 
-def _dependency_array(text, document):
+def _dependency_array(text, previous, updated):
     """Find the array by verifying that a temporary edit changes exactly one TOML value."""
-    project = document["project"]
-    expected = document | {"project": project | {"dependencies": [_PROBE]}}
+    expected = updated([_PROBE])
     for match in _ARRAY.finditer(text):
         opening = match.start(1)
         cursor = opening + 1
@@ -72,12 +72,12 @@ def _dependency_array(text, document):
                         for t in tokens
                         if t.lastgroup == "string"
                     ]
-                    if values == project.get("dependencies", []):
+                    if values == previous:
                         return opening, token.start(), tokens
                 break
             if token.lastgroup != "trivia":
                 tokens.append(token)
-    raise ValueError("Expected project.dependencies as an array of single-line TOML strings")
+    raise ValueError("Expected dependencies as an array of single-line TOML strings")
 
 
 def _matches(text, expected):
@@ -140,17 +140,32 @@ def plan_dependency_edit(
     project: Path | str, *, add: tuple[str, ...] = (), remove: tuple[str, ...] = ()
 ) -> DependencyEdit:
     """Plan a single add or remove operation without rewriting unrelated TOML."""
-    if add and remove:
-        raise ValueError("Plan addition and removal as separate edits")
     path = Path(project).resolve() / "pyproject.toml"
     before = path.read_bytes().decode()
+    after = edit_dependency_array(before, add=add, remove=remove)
+    return DependencyEdit(path, before, after)
+
+
+def edit_dependency_array(
+    before: str, *, add: tuple[str, ...], remove: tuple[str, ...], inline: bool = False
+) -> str:
+    """Edit the dependency array in a project document or a PEP 723 TOML body."""
+    if add and remove:
+        raise ValueError("Plan addition and removal as separate edits")
     document = tomllib.loads(before)
-    declared = document.get("project")
-    if not isinstance(declared, dict) or "dependencies" in declared.get("dynamic", []):
+    declared = document if inline else document.get("project")
+    if not isinstance(declared, dict) or (
+        not inline and "dependencies" in declared.get("dynamic", [])
+    ):
         raise ValueError("Dependency edits require static project metadata")
     previous = declared.get("dependencies", [])
     if not isinstance(previous, list) or any(not isinstance(dep, str) for dep in previous):
-        raise ValueError("project.dependencies must be an array of strings")
+        raise ValueError("Dependencies must be an array of strings")
+
+    def updated(values):
+        result = declared | {"dependencies": values}
+        return result if inline else document | {"project": result}
+
     newline = "\r\n" if "\r\n" in before else "\n"
     if add:
         by_name = {dependency_name(dep) for dep in previous}
@@ -170,10 +185,12 @@ def plan_dependency_edit(
             additions.append(value)
         if not additions:
             after = before
+        elif inline and "dependencies" not in declared:
+            after = f"dependencies = {json.dumps(additions, ensure_ascii=False)}{newline}" + before
         elif "dependencies" not in declared:
             after = _insert_field(before, document, additions, newline)
         else:
-            after = _append(before, *_dependency_array(before, document), additions, newline)
+            after = _append(before, *_dependency_array(before, previous, updated), additions, newline)
         expected = previous + additions
     else:
         if any(not re.fullmatch(r"[a-zA-Z0-9]+(?:[-_.]+[a-zA-Z0-9]+)*", name) for name in remove):
@@ -181,13 +198,11 @@ def plan_dependency_edit(
         names = {canonical_name(value) for value in remove}
         removed = [dependency_name(dep) in names for dep in previous]
         if any(removed):
-            _, _, tokens = _dependency_array(before, document)
+            _, _, tokens = _dependency_array(before, previous, updated)
             after = _remove(before, tokens, removed)
         else:
             after = before
         expected = [value for value, drop in zip(previous, removed, strict=True) if not drop]
-    if after != before and not _matches(
-        after, document | {"project": declared | {"dependencies": expected}}
-    ):
-        raise ValueError("Dependency edit would change other project data")
-    return DependencyEdit(path, before, after)
+    if after != before and not _matches(after, updated(expected)):
+        raise ValueError("Dependency edit would change unrelated metadata")
+    return after
