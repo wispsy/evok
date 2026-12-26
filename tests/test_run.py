@@ -128,7 +128,7 @@ def test_inline_script_rejects_duplicate_metadata_and_incompatible_python(tmp_pa
     assert "Multiple inline 'script' blocks" in capsys.readouterr().err
     script.write_text('# /// script\n# requires-python = ">=99"\n# ///\n', encoding="utf-8")
     assert main(["run", str(script)]) == 1
-    assert "Script requires Python >=99" in capsys.readouterr().err
+    assert "No installed CPython satisfying >=99" in capsys.readouterr().err
 
 
 def test_script_lock_replays_after_relocation(wheel_index, tmp_path, capfd, monkeypatch):
@@ -275,6 +275,55 @@ def test_script_edit_refuses_invalid_metadata_without_writing(raw, tmp_path):
     script.write_bytes(raw.encode())
     assert main(["add", "--script", str(script), "example-pkg"]) == 1
     assert script.read_bytes() == raw.encode()
+
+
+def test_explicit_installed_python_overrides_pin_and_replays_lock(tmp_path, capfd):
+    import platform
+
+    script = tmp_path / "tool.py"
+    script.write_text(
+        '# /// script\n# requires-python = ">=3.11"\n# ///\n'
+        "import platform, sys\nprint(platform.python_version(), sys.argv[1:])\n",
+        encoding="utf-8",
+    )
+    pin = tmp_path / ".python-version"
+    pin.write_text("not-a-version\n", encoding="utf-8")
+    assert main(["lock", "--script", str(script)]) == 1
+    assert "must contain one CPython version" in capfd.readouterr().err
+    assert not script.with_suffix(".py.lock").exists()
+    request = ["--with-python", sys.executable]
+    assert main([*request, "lock", "--script", str(script)]) == 0
+    capfd.readouterr()
+    recorded = json.loads(script.with_suffix(".py.lock").read_bytes())
+    assert recorded["target"]["target"]["python"] == platform.python_version()
+    assert main([*request, "run", str(script), "--with-python", "user-arg"]) == 0
+    assert capfd.readouterr().out.strip() == f"{platform.python_version()} ['--with-python', 'user-arg']"
+    pin.write_text(platform.python_version() + "\n", encoding="utf-8")
+    assert main(["run", str(script)]) == 0
+
+
+def test_discovery_chooses_newest_compatible_probed_python(tmp_path, monkeypatch):
+    import platform
+    import struct
+
+    from evok import interpreters
+
+    paths = [tmp_path / name for name in ("wrong-arch", "older", "newer", "conflict")]
+    monkeypatch.setattr(interpreters, "_path_candidates", lambda: iter(paths))
+    architecture = platform.machine().lower()
+    current_bits = struct.calcsize("P") * 8
+    facts = dict(zip(paths, (
+        ("3.80.9", "other-arch"), ("3.80.1", architecture),
+        ("3.80.4", architecture), ("3.80.5", architecture),
+    ), strict=True))
+    def inspect(path):
+        version, machine = facts[path]
+        return interpreters.Interpreter(path, [str(path), "cpython", version, sys.platform, machine, current_bits])
+
+    monkeypatch.setattr(interpreters, "_inspect", inspect)
+    (tmp_path / ".python-version").write_text("3.80\n", encoding="utf-8")
+    selected = interpreters.select_interpreter(None, tmp_path, ">=3.80.1,<3.80.5")
+    assert selected.executable == paths[2]
 
 
 def test_exec_runs_installed_tools_and_keeps_the_caller_directory(

@@ -27,7 +27,13 @@ from evok.index import (
     WheelFile,
     _wheel_metadata,
 )
-from evok.install import InstallInputs, _resolve_install, execute_install
+from evok.install import (
+    InstallInputs,
+    _index_only,
+    _index_sources,
+    _resolve_install,
+    execute_install,
+)
 from evok.metadata import PyPISimpleClient, parse_metadata_bytes
 from evok.pep440 import BitPackedVersion
 from evok.project import Project
@@ -36,7 +42,7 @@ from evok.resolver import CandidateUnavailable, InMemoryProvider, Resolver, cano
 from evok.targets import ResolutionTarget, TargetContext
 from evok.venv_paths import python_path, scripts_path
 from evok.wheel_install import WheelInstallPlan, execute_wheel_install, plan_wheel_install
-from evok.workspace import Workspace, declared_sources
+from evok.workspace import Workspace, declared_indexes, declared_sources
 
 
 class BuildError(ValueError):
@@ -239,11 +245,10 @@ def _environment(
     manifest.write_text('[project]\nname = "build-environment"\n', encoding="utf-8")
     workspace = workspace_builds.workspace
     sources = workspace.sources if workspace else declared_sources(project, {})
-    index_only = frozenset(name for name, kind in sources.items() if kind == "index")
     inputs = InstallInputs(
         Project.load(state),
         requirements,
-        index_only=index_only,
+        index_only=_index_only(sources),
         unclaimed_members=(
             frozenset(workspace.projects) - workspace.sources.keys() - workspace.local_names
             if workspace
@@ -257,6 +262,8 @@ def _environment(
             name: source for name, source in sources.items() if isinstance(source, LocalDirectorySource)
         },
         source_root=workspace.root if workspace else project.root,
+        indexes={} if locked else declared_indexes(workspace.root_project if workspace else project),
+        index_sources={} if locked else _index_sources(sources),
     )
     context = TargetContext(ResolutionTarget.current())
     plan = _resolve_install(

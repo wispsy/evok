@@ -81,7 +81,9 @@ it compares dependency markers, extras, entry points, and license metadata
 in built wheels and through the PEP 517 preparation hook. The comparison
 allows formatting and header order to vary. A prepared `RECORD` can be
 regenerated when the final wheel is assembled. The fixture also runs the
-console entry point after both regular and editable installs.
+console entry point after both regular and editable installs. On both
+backends it checks that editable installs see source data changes,
+while version and console entry point metadata update on reinstall.
 
 Set `module-root = ""` explicitly for a portable flat configuration. Evok
 Build also falls back to the project root when `module-root` is omitted and
