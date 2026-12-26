@@ -96,10 +96,13 @@ def run_comparison(root: Path, uv: str, uv_version: str, samples: int, base_url:
             sample.mkdir()
             environment = os.environ | {
                 "EVOK_CACHE_DIR": str(sample / "evok-cache"),
+                "EVOK_MAX_WHEEL_BYTES": str(64 * 1024**2),
                 "UV_CACHE_DIR": str(sample / "uv-cache"),
                 "UV_NO_PROGRESS": "1",
                 "SOURCE_DATE_EPOCH": "315532800",
             }
+            environment.pop("UV_NO_CACHE", None)
+            environment.pop("UV_OFFLINE", None)
             for state in ("cold", "warm"):
                 install = sample / f"install-{state}"
                 install.mkdir()
