@@ -1,12 +1,14 @@
 """Exercise each installed evok-build artifact through a standard build frontend."""
 
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
 import zipfile
+from configparser import ConfigParser
 from email.parser import BytesParser
 from pathlib import Path
 from venv import EnvBuilder
@@ -28,9 +30,19 @@ authors = [{name = "Build Team", email = "team@example.com"}]
 keywords = ["fixture", "packaging"]
 license = "MIT"
 license-files = ["LICENSES/*.txt"]
+dependencies = ["base-package>=2; python_full_version >= '3.12'"]
 
 [project.scripts]
 build-fixture = "fixtures.build_fixture:main"
+
+[project.gui-scripts]
+build-fixture-gui = "fixtures.build_fixture:main"
+
+[project.entry-points."build_fixture.plugins"]
+example = "fixtures.build_fixture:main"
+
+[project.optional-dependencies]
+test-tools = ["fixture-test>=1", "fixture-win; sys_platform == 'win32'"]
 
 [tool.uv.build-backend]
 module-name = ["fixtures.build_fixture", "fixture_typing-stubs"]
@@ -74,7 +86,65 @@ def build_pair(project: Path, output: Path, options: list[str]) -> None:
         assert wheel_payload(original) == wheel_payload(replay), project
 
 
-def compare_reference(project: Path, output: Path, outside: Path) -> None:
+def metadata_snapshot(read, *, prefix: str = "") -> tuple:
+    metadata = BytesParser().parsebytes(read(prefix + "METADATA"))
+    entries = ConfigParser(interpolation=None)
+    entries.optionxform = str
+    try:
+        entries.read_string(read(prefix + "entry_points.txt").decode())
+    except (FileNotFoundError, KeyError):
+        pass
+    fields = {}
+    for field in (
+        "Name", "Version", "Summary", "Author-email", "Keywords", "Requires-Python",
+        "License-Expression", "License-File", "Provides-Extra", "Requires-Dist",
+    ):
+        values = [str(value) for value in metadata.get_all(field, ())]
+        if field == "Keywords":
+            values = [value.replace(", ", ",") for value in values]
+        elif field == "Requires-Dist":
+            values = [
+                re.sub(r"\(([^()]+)\)", r"\1", value.replace("'", '"')).replace(" ", "")
+                for value in values
+            ]
+        fields[field] = sorted(values)
+    return fields, {group: dict(entries[group]) for group in entries.sections()}
+
+
+def prepared_metadata(project: Path, outside: Path, python: Path, backend: str) -> Path:
+    prepared = outside / "prepared-metadata"
+    output = outside / "prepared-dist"
+    prepared.mkdir()
+    output.mkdir()
+    run(
+        [
+            str(python), "-I", "-c",
+            (
+                "import importlib, os, pathlib, sys; "
+                "scripts = str(pathlib.Path(sys.executable).parent); "
+                "os.environ['PATH'] = scripts + os.pathsep + os.environ.get('PATH', ''); "
+                "backend = importlib.import_module(sys.argv[1]); "
+                "metadata = pathlib.Path(sys.argv[2]); "
+                "dist_info = backend.prepare_metadata_for_build_wheel(str(metadata)); "
+                "backend.build_wheel(sys.argv[3], metadata_directory=str(metadata / dist_info))"
+            ),
+            backend, str(prepared), str(output),
+        ],
+        project,
+    )
+    dist_info, = prepared.glob("*.dist-info")
+    wheel, = output.glob("*.whl")
+    with zipfile.ZipFile(wheel) as archive:
+        for path in dist_info.rglob("*"):
+            if path.is_file() and path != dist_info / "RECORD":
+                name = path.relative_to(prepared).as_posix()
+                assert archive.read(name) == path.read_bytes(), name
+    return dist_info
+
+
+def compare_reference(
+    project: Path, output: Path, outside: Path, *, python: Path | None = None,
+) -> None:
     """Compare package payloads against the pinned PEP 517 reference."""
     reference = reference_project(project, outside)
     reference_output = outside / "reference-dist"
@@ -86,16 +156,17 @@ def compare_reference(project: Path, output: Path, outside: Path) -> None:
     ):
         assert wheel_payload(candidate) == wheel_payload(baseline), project
         prefix = "build_fixture-1.0.dist-info/"
-        parser = BytesParser()
         left, right = (
-            parser.parsebytes(archive.read(prefix + "METADATA"))
+            metadata_snapshot(archive.read, prefix=prefix)
             for archive in (candidate, baseline)
         )
-        for field in (
-            "Name", "Version", "Summary", "Author-email", "Keywords", "Requires-Python",
-            "License-Expression", "License-File",
-        ):
-            assert str(left[field]).replace(", ", ",") == str(right[field]).replace(", ", ",")
+        assert left == right, (left, right)
+    if python is not None:
+        for source, backend in ((project, "evok_build.backend"), (reference, "uv_build")):
+            case = outside / backend
+            case.mkdir()
+            dist_info = prepared_metadata(source, case, python, backend)
+            assert metadata_snapshot(lambda name, root=dist_info: (root / name).read_bytes()) == left
 
     sources = []
     for folder in (output, reference_output):
@@ -229,7 +300,8 @@ def main():
             options = ["--offline", "--no-build-isolation", "--python", str(python)]
             build_pair(project, output, options)
             if artifact == wheels[0]:
-                compare_reference(project, output, outside)
+                run([*pip, "install", "--only-binary=:all:", f"uv-build=={REFERENCE_VERSION}"], outside)
+                compare_reference(project, output, outside, python=python)
             qualify_layouts(outside, options, reference=artifact == wheels[0])
             wheel = output / "build_fixture-1.0-py3-none-any.whl"
             with (
