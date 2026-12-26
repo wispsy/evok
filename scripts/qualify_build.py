@@ -62,6 +62,16 @@ def wheel_payload(archive: zipfile.ZipFile) -> dict[str, bytes]:
     }
 
 
+def pip_command(python: Path) -> list[str]:
+    # Reference ZIP entries may use the legacy filename encoding. Load it
+    # before pip freezes imports while installing files on Windows.
+    return [
+        str(python), "-I", "-c",
+        "import encodings.cp437, runpy; runpy.run_module('pip', run_name='__main__', alter_sys=True)",
+        "--disable-pip-version-check",
+    ]
+
+
 def reference_project(project: Path, outside: Path) -> Path:
     reference = outside / "reference"
     shutil.copytree(project, reference)
@@ -150,7 +160,7 @@ def qualify_editable(project: Path, outside: Path, python: Path) -> None:
     source = project / "src/fixtures/build_fixture"
     data = source / "data.txt"
     command = python.parent / ("build-fixture.exe" if os.name == "nt" else "build-fixture")
-    pip = [str(python), "-I", "-m", "pip", "--disable-pip-version-check"]
+    pip = pip_command(python)
 
     def install():
         env = os.environ | {
@@ -246,7 +256,7 @@ def compare_reference(
             sources.append(files)
     assert sources[0] == sources[1]
     if python is not None:
-        pip = [str(python), "-I", "-m", "pip", "--disable-pip-version-check"]
+        pip = pip_command(python)
         run([*pip, "install", "--no-index", "--no-deps", str(reference_output / suffix)], outside)
         qualify_editable(reference, outside, python)
         run([*pip, "uninstall", "--yes", "build-fixture"], outside)
@@ -334,7 +344,7 @@ def main():
             EnvBuilder(with_pip=True).create(environment)
             scripts = environment / ("Scripts" if os.name == "nt" else "bin")
             python = scripts / ("python.exe" if os.name == "nt" else "python")
-            pip = [str(python), "-I", "-m", "pip", "--disable-pip-version-check"]
+            pip = pip_command(python)
             run([*pip, "install", "--no-index", "--no-deps", str(artifact)], outside)
             run(
                 [
