@@ -1,3 +1,5 @@
+import json
+import shutil
 import sys
 
 from evok.cli import main
@@ -125,6 +127,79 @@ def test_inline_script_rejects_duplicate_metadata_and_incompatible_python(tmp_pa
     script.write_text('# /// script\n# requires-python = ">=99"\n# ///\n', encoding="utf-8")
     assert main(["run", str(script)]) == 1
     assert "Script requires Python >=99" in capsys.readouterr().err
+
+
+def test_script_lock_replays_after_relocation(wheel_index, tmp_path, capfd, monkeypatch):
+    wheel_index.add("example-pkg", "1.0")
+    script = tmp_path / "tool.py"
+    script.write_text(
+        '# /// script\n# dependencies = ["example-pkg==1.0"]\n# ///\n'
+        "from example_pkg import main\nmain()\n",
+        encoding="utf-8",
+    )
+    adjacent = tmp_path / "tool.py.lock"
+    command = ["lock", "--script", str(script), "--index-url", wheel_index.url]
+    assert main([*command, "--dry-run"]) == 0
+    preview = json.loads(capfd.readouterr().out)
+    assert not adjacent.exists()
+    assert main(command) == 0
+    capfd.readouterr()
+    assert json.loads(adjacent.read_text(encoding="utf-8")) == preview
+    assert preview["index"] == wheel_index.url
+    assert preview["wheels"][0]["sha256"]
+    assert main(["run", str(script)]) == 0
+    assert capfd.readouterr().out.splitlines() == ["installed from a wheel"]
+
+    moved = tmp_path / "moved"
+    moved.mkdir()
+    (moved / "pyproject.toml").write_text(
+        '[project]\nname = "parent"\ndependencies = ["missing-parent-dependency"]\n',
+        encoding="utf-8",
+    )
+    script = script.rename(moved / script.name)
+    adjacent = adjacent.rename(moved / adjacent.name)
+    cold = tmp_path / "cold"
+    shutil.copytree(tmp_path / "artifact-cache" / "artifacts", cold / "artifacts")
+    monkeypatch.setenv("EVOK_CACHE_DIR", str(cold))
+    wheel_index.requests.clear()
+    wheel_index.responses.clear()
+    wheel_index.files.clear()
+
+    assert main(["run", str(script)]) == 0
+    assert capfd.readouterr().out.splitlines() == ["installed from a wheel"]
+    assert not wheel_index.requests
+    assert not (moved / "evok.lock").exists()
+    assert not (moved / ".evok").exists()
+    assert json.loads(adjacent.read_text(encoding="utf-8")) == preview
+    assert main(["run", "--index-url", "https://different.example/simple/", str(script)]) == 1
+    assert "differs from the script lock" in capfd.readouterr().err
+    assert not wheel_index.requests
+
+
+def test_script_lock_rejects_stale_metadata_and_target(tmp_path, capsys, monkeypatch):
+    monkeypatch.setenv("EVOK_CACHE_DIR", str(tmp_path / "cache"))
+    script = tmp_path / "tool.py"
+    source = '# /// script\n# dependencies = []\n# ///\nprint("executed")\n'
+    script.write_text(source, encoding="utf-8")
+    assert main(["lock", "--script", str(script)]) == 0
+    capsys.readouterr()
+    adjacent = tmp_path / "tool.py.lock"
+    original = adjacent.read_bytes()
+    script.write_text(source.replace("[]", '["changed"]'), encoding="utf-8")
+    assert main(["run", str(script)]) == 1
+    assert "Script lock is stale" in capsys.readouterr().err
+
+    script.write_text(source, encoding="utf-8")
+    lock = json.loads(original)
+    lock["target"]["target"]["python"] = "3.10.0"
+    adjacent.write_text(json.dumps(lock), encoding="utf-8")
+    assert main(["run", str(script)]) == 1
+    assert "different interpreter or platform" in capsys.readouterr().err
+    assert not (tmp_path / "cache" / "scripts").exists()
+
+    script.write_text('print("executed")\n', encoding="utf-8")
+    assert main(["run", str(script)]) == 1
+    assert "Script lock requires inline metadata" in capsys.readouterr().err
 
 
 def test_exec_runs_installed_tools_and_keeps_the_caller_directory(

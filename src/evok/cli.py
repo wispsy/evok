@@ -321,7 +321,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     import zipfile
 
     from evok.environment import Environment
-    from evok.inline_script import read_script_metadata, script_environment
+    from evok.inline_script import read_script_metadata, script_environment, script_lock_path
     from evok.lockfile import locked_environment
     from evok.project import find_project
     from evok.resolver import ResolutionError
@@ -336,8 +336,11 @@ def cmd_run(args: argparse.Namespace) -> int:
     try:
         metadata = read_script_metadata(script_path)
         if metadata is not None:
-            environment_context = script_environment(metadata, index_url=args.index_url)
+            environment_context = script_environment(script_path, metadata, index_url=args.index_url)
         else:
+            adjacent = script_lock_path(script_path)
+            if adjacent.exists() or adjacent.is_symlink():
+                raise ValueError(f"Script lock requires inline metadata at {script_path}")
             if args.index_url is not None:
                 raise ValueError("--index-url requires inline script metadata")
             workspace = Workspace.discover(script_path.parent)
@@ -458,7 +461,9 @@ def cmd_install(args: argparse.Namespace) -> int:
 def cmd_lock(args: argparse.Namespace) -> int:
     import zipfile
 
+    from evok.inline_script import plan_script_lock, script_lock_path
     from evok.lockfile import plan_lock, write_lock
+    from evok.project_files import replace_project_file
     from evok.resolver import ResolutionError
     from evok.targets import ResolutionTarget
 
@@ -493,13 +498,25 @@ def cmd_lock(args: argparse.Namespace) -> int:
                 platform_release=args.platform_release,
                 platform_build=args.platform_build,
             )
-        lock = plan_lock(
-            args.path, index_url=args.index_url, groups=tuple(args.group), target=target
-        )
-        if args.dry_run:
-            print(lock.to_json(), end="")
+        if args.script is not None:
+            if args.path != "." or args.group or target is not None:
+                raise ValueError("--script cannot be combined with a project path, group, or target")
+            script = Path(args.script).resolve()
+            lock = plan_script_lock(script, index_url=args.index_url)
+            if args.dry_run:
+                print(lock.to_json(), end="")
+            else:
+                path = script_lock_path(script)
+                replace_project_file(path, lock.to_json().encode())
+                print(f"Wrote {path}")
         else:
-            print(f"Wrote {write_lock(args.path, lock)}")
+            lock = plan_lock(
+                args.path, index_url=args.index_url, groups=tuple(args.group), target=target
+            )
+            if args.dry_run:
+                print(lock.to_json(), end="")
+            else:
+                print(f"Wrote {write_lock(args.path, lock)}")
     except (OSError, ResolutionError, TypeError, ValueError, zipfile.BadZipFile) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1
@@ -756,6 +773,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p_lock = subparsers.add_parser("lock", help="Resolve and record an exact dependency selection")
     p_lock.add_argument("path", nargs="?", default=".", help="Project directory")
+    p_lock.add_argument("--script", help="Write a shareable lock next to a PEP 723 script")
     p_lock.add_argument(
         "--index-url", default="https://pypi.org/simple/", help="JSON Simple API URL"
     )
