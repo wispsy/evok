@@ -95,9 +95,10 @@ class WheelFile:
 
 
 def sdist_version(filename: str, name: str) -> BitPackedVersion | None:
-    if not re.fullmatch(r"[A-Za-z0-9._+!-]+\.tar\.gz", filename):
+    match = re.fullmatch(r"([A-Za-z0-9._+!-]+)(?:\.tar\.gz|\.zip)", filename)
+    if match is None:
         return None
-    distribution, sep, version = filename.removesuffix(".tar.gz").rpartition("-")
+    distribution, sep, version = match[1].rpartition("-")
     if not sep or canonical_name(distribution) != name:
         return None
     try:
@@ -407,7 +408,7 @@ class PyPIProvider:
                 return self._direct[key]
             if digest is None or wheel_name is None:
                 raise CandidateUnavailable(
-                    f"Direct reference for {name} requires a wheel or .tar.gz URL and #sha256"
+                    f"Direct reference for {name} requires a wheel, .tar.gz or .zip URL and #sha256"
                 )
             if (
                 canonical_name(wheel_name.distribution) != name
@@ -475,7 +476,7 @@ class PyPIProvider:
                     name, source_version, source=source, client=client, context=self.context,
                     index_url=origin,
                 )
-                candidates.append((source_version, (), (), filename, candidate))
+                candidates.append((source_version, (), (), filename.endswith(".tar.gz"), filename, candidate))
                 continue
             if wheel_name is None or canonical_name(wheel_name.distribution) != name:
                 continue
@@ -498,7 +499,7 @@ class PyPIProvider:
             candidate = WheelCandidate(
                 name, version, wheel=wheel, _client=client, _context=self.context
             )
-            candidates.append((version, preference, wheel_name.build, filename, candidate))
+            candidates.append((version, preference, wheel_name.build, True, filename, candidate))
         # The index may list multiple wheels for a release. Keep the preferred build first.
         candidates.sort(key=lambda entry: entry[:-1], reverse=True)
         return [entry[-1] for entry in candidates]
