@@ -10,7 +10,7 @@ import sys
 import tempfile
 import venv
 from collections.abc import Callable, Mapping
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from evok.dependency_groups import group_requirements, project_requirements
@@ -42,7 +42,14 @@ from evok.resolver import (
 from evok.targets import ResolutionTarget, TargetContext
 from evok.wheel_install import execute_wheel_install, plan_wheel_install
 from evok.wheel_tags import WheelName
-from evok.workspace import Workspace, declared_sources, workspace_builder
+from evok.workspace import (
+    NamedIndexSource,
+    SourceClaim,
+    Workspace,
+    declared_indexes,
+    declared_sources,
+    workspace_builder,
+)
 
 
 @dataclass(frozen=True)
@@ -92,6 +99,8 @@ class InstallInputs:
     path_sources: Mapping[str, LocalWheelSource] = field(default_factory=dict)
     directory_sources: Mapping[str, LocalDirectorySource] = field(default_factory=dict)
     source_root: Path | None = None
+    indexes: Mapping[str, str] = field(default_factory=dict)
+    index_sources: Mapping[str, str] = field(default_factory=dict)
 
     @property
     def editables(self) -> tuple[EditableProject, ...]:
@@ -117,10 +126,12 @@ class InstallInputs:
             return cls(
                 project, project_requirements(project, groups) + _editable_requirements(local),
                 local,
-                index_only=frozenset(name for name, kind in sources.items() if kind == "index"),
+                index_only=_index_only(sources),
                 path_sources={name: source for name, source in sources.items()
                               if isinstance(source, LocalWheelSource)},
                 directory_sources=_directory_sources(sources),
+                indexes=declared_indexes(project),
+                index_sources=_index_sources(sources),
             )
 
         requirements = group_requirements(workspace.root_project, groups)
@@ -147,17 +158,30 @@ class InstallInputs:
             workspace.root_project,
             requirements + _editable_requirements(external),
             (*local, *external),
-            frozenset(name for name, kind in workspace.sources.items() if kind == "index"),
+            _index_only(workspace.sources),
             frozenset(workspace.projects) - workspace.sources.keys() - local_names,
             path_sources={name: source for name, source in workspace.sources.items()
                           if isinstance(source, LocalWheelSource)},
             directory_sources=_directory_sources(workspace.sources),
+            indexes=declared_indexes(workspace.root_project),
+            index_sources=_index_sources(workspace.sources),
         )
 
 
-def _directory_sources(
-    sources: Mapping[str, str | LocalWheelSource | LocalDirectorySource],
-) -> dict[str, LocalDirectorySource]:
+def _index_only(sources: Mapping[str, SourceClaim]) -> frozenset[str]:
+    return frozenset(
+        name for name, source in sources.items()
+        if source == "index" or isinstance(source, NamedIndexSource)
+    )
+
+
+def _index_sources(sources: Mapping[str, SourceClaim]) -> dict[str, str]:
+    return {
+        name: source.name for name, source in sources.items() if isinstance(source, NamedIndexSource)
+    }
+
+
+def _directory_sources(sources: Mapping[str, SourceClaim]) -> dict[str, LocalDirectorySource]:
     return {name: source for name, source in sources.items()
             if isinstance(source, LocalDirectorySource) and not source.editable}
 
@@ -354,7 +378,7 @@ class InstallPlan:
         if self.editables:
             inputs["editables"] = [
                 (item.name, item.path, item.sha256) if item.build is None
-                else (item.name, item.path, item.sha256, asdict(item.build))
+                else (item.name, item.path, item.sha256, item.build.record())
                 for item in self.editables
             ]
         external_roots = [(item.name, str(item.resolved_root))
@@ -393,7 +417,8 @@ def _resolve_install(
     build_candidate: Callable[[str], WheelCandidate] | None = None,
 ) -> InstallPlan:
     provider = PyPIProvider(
-        index_url, context=context, locked_wheels=locked_wheels, allow_new_wheels=allow_new_wheels
+        index_url, context=context, locked_wheels=locked_wheels, allow_new_wheels=allow_new_wheels,
+        indexes=inputs.indexes, index_sources=inputs.index_sources,
     )
     graph = Resolver(_LocalProvider(provider, inputs, build_candidate), applies=context.applies).resolve(
         list(inputs.requirements)
@@ -447,7 +472,8 @@ def _provision(plan: InstallPlan, store: ProjectEnvironments) -> Path:
         venv.EnvBuilder(symlinks=os.name != "nt").create(environment)
         records = []
         for wheel in plan.wheels:
-            content = wheel.download(client)
+            wheel_client = PyPISimpleClient(wheel.index_url) if wheel.index_url else client
+            content = wheel.download(wheel_client)
             source = wheel.source if isinstance(wheel, SourceWheelFile) else None
             directory = isinstance(source, DirectoryBuildSource)
             install = plan_wheel_install(

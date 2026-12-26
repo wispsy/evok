@@ -1,10 +1,13 @@
+import json
 from dataclasses import replace
+from pathlib import Path
 from shutil import copytree
 
 import pytest
 
 from evok.cli import main
 from evok.lockfile import Lockfile, plan_lock, plan_sync
+from evok.project_env import ProjectEnvironments
 from evok.resolver import ResolutionError
 from evok.workspace import Workspace
 
@@ -44,7 +47,7 @@ def test_workspace_discovers_members_and_orders_active_edges(tmp_path, capsys):
     assert workspace.graph().order(("APP",)) == ("local-lib", "app")
     assert main(["workspace", "graph", str(lib)]) == 0
     assert capsys.readouterr().out.splitlines() == [
-        "local-lib (packages/lib)",
+        f"local-lib ({Path('packages/lib')})",
         "app (.) -> local-lib",
     ]
 
@@ -106,7 +109,10 @@ def test_workspace_lock_includes_each_projects_requirements_once(wheel_index, tm
 
     prefix = ("tools",) if groups else ("local-lib",)
     legacy = replace(lock, dependencies=prefix + ("base", "base", "local-lib", "local-lib"))
-    (tmp_path / "evok.lock").write_text(legacy.to_json())
+    data = json.loads(legacy.to_json())
+    for item in data["editables"]:
+        item["path"] = str(Path(item["path"]))
+    (tmp_path / "evok.lock").write_text(json.dumps(data))
     assert plan_sync(tmp_path).wheels == lock.wheels
 
 
@@ -136,10 +142,12 @@ def test_workspace_lock_sync_and_live_edits_from_member(wheel_index, tmp_path, c
 
     wheel_index.requests.clear()
     assert main(["sync", str(member), "--dry-run"]) == 0
-    assert not (tmp_path / ".evok").exists()
+    store = ProjectEnvironments(tmp_path)
+    assert store.active() is None
     assert not wheel_index.requests
     assert main(["sync", str(member)]) == 0
-    environment = (tmp_path / ".evok" / "venv").resolve()
+    environment = store.active()
+    assert environment is not None
     assert wheel_index.requests == [wheel]
 
     source = member / "src/local_lib/__init__.py"
@@ -149,13 +157,13 @@ def test_workspace_lock_sync_and_live_edits_from_member(wheel_index, tmp_path, c
     assert main(["run", str(script)]) == 0
     assert capfd.readouterr().out.splitlines()[-1] == "live edit"
     assert lock.read_text() == receipt
-    assert (tmp_path / ".evok" / "venv").resolve() == environment
+    assert store.active() == environment
     assert not (member / ".evok").exists()
 
     manifest.write_text(manifest.read_text().replace('"1.0"', '"1.1"'))
     assert main(["sync", str(member)]) == 1
     assert "stale" in capfd.readouterr().err
-    assert (tmp_path / ".evok" / "venv").resolve() == environment
+    assert store.active() == environment
 
 
 def test_workspace_builds_selected_project_and_local_build_requirements(tmp_path, capsys):
