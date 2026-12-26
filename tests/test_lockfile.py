@@ -7,6 +7,7 @@ import pytest
 from evok.cli import main
 from evok.lockfile import LOCK_NAME, Lockfile, plan_lock, plan_sync
 from evok.markers import marker_environment
+from evok.project_env import ProjectEnvironments
 from evok.targets import ResolutionTarget
 
 
@@ -153,7 +154,7 @@ def test_sync_rejects_wrong_target_and_malformed_artifact(wheel_index, tmp_path,
     path.write_text(json.dumps(wrong))
     assert main(["sync", str(tmp_path)]) == 1
     assert "Invalid wheel filename" in capsys.readouterr().err
-    assert not (tmp_path / ".evok").exists()
+    assert ProjectEnvironments(tmp_path).active() is None
 
 
 def test_dependency_groups_are_selected_and_replayed(wheel_index, tmp_path, capsys):
@@ -253,9 +254,8 @@ def test_direct_wheel_provenance_is_locked_and_installed(wheel_index, tmp_path):
     lock = Lockfile.from_json((tmp_path / LOCK_NAME).read_text())
     assert lock.wheels[0].direct and lock.wheels[0].sha256 == digest
     assert main(["sync", str(tmp_path)]) == 0
-    origin = next(
-        (tmp_path / ".evok" / "venv").glob("lib/python*/site-packages/*.dist-info/direct_url.json")
-    )
+    environment = ProjectEnvironments(tmp_path).active()
+    origin = next(environment.rglob("*.dist-info/direct_url.json"))
     assert json.loads(origin.read_text()) == {
         "url": url,
         "archive_info": {"hashes": {"sha256": digest}},
@@ -287,6 +287,9 @@ def test_locked_local_wheel_relocation_and_remapping(wheel_index, tmp_path, abso
     entry, = json.loads(contents)["wheels"]
     assert entry["path"] == logical_path.as_posix()
     assert "url" not in entry
+    legacy = json.loads(contents)
+    legacy["wheels"][0]["path"] = str(logical_path)
+    assert Lockfile.from_json(json.dumps(legacy)).to_json() == contents
     moved_root = root.rename(tmp_path / "moved-project")
     if absolute:
         moved_wheel = wheel_directory.rename(tmp_path / "moved-external") / wheel.name
@@ -300,22 +303,26 @@ def test_locked_local_wheel_relocation_and_remapping(wheel_index, tmp_path, abso
         moved_wheel = moved_root / logical_path
     assert main(["sync", str(moved_root)]) == 0
     assert (moved_root / LOCK_NAME).read_text() == contents
-    installed = next(
-        (moved_root / ".evok/venv").glob("lib/python*/site-packages/*.dist-info/direct_url.json")
-    )
+    store = ProjectEnvironments(moved_root)
+    previous = store.active()
+    installed = next(previous.rglob("*.dist-info/direct_url.json"))
     assert json.loads(installed.read_text())["url"] == moved_wheel.resolve().as_uri()
     assert not wheel_index.requests
-    previous = (moved_root / ".evok/venv").resolve()
     moved_wheel.write_bytes(b"substituted artifact")
     assert main(["sync", str(moved_root)]) == 1
-    assert (moved_root / ".evok/venv").resolve() == previous
+    assert store.active() == previous
     assert (moved_root / LOCK_NAME).read_text() == contents
     if not absolute:
         moved_wheel.unlink()
         other = tmp_path / wheel.name
         other.write_bytes(content)
-        moved_wheel.symlink_to(other)
-        assert main(["sync", str(moved_root)]) == 1
+        try:
+            moved_wheel.symlink_to(other)
+        except OSError as error:
+            if getattr(error, "winerror", None) != 1314:
+                raise
+        else:
+            assert main(["sync", str(moved_root)]) == 1
     assert not wheel_index.requests
 
 

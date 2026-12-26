@@ -77,6 +77,9 @@ change. Run `ev lock` to resolve from the new configuration.
 
 ### Local wheel sources
 
+Local artifact paths in new locks use forward slashes on every platform.
+On Windows, Evok also reads locks that use native path separators.
+
 An ordinary dependency can select a local wheel by declaring its filename
 and SHA256. A relative path is interpreted from the manifest that declares
 it and stored relative to the lock root. An absolute path describes a

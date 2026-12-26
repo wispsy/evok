@@ -194,8 +194,9 @@ class Lockfile:
             if "index_url" in fields and PyPISimpleClient(item["index_url"]).index_url != item["index_url"]:
                 raise ValueError("Invalid named index URL in Evok lockfile")
             if local_path:
-                source = LocalWheelSource(item["path"], item["sha256"])
-                if source.filename != item["filename"] or os.path.normpath(source.path) != source.path:
+                path = item["path"]
+                source = LocalWheelSource(Path(path).as_posix(), item["sha256"])
+                if source.filename != item["filename"] or not _valid_local_path(path):
                     raise ValueError("Invalid local wheel source in Evok lockfile")
                 wheel = LocalWheelFile(
                     item["filename"], "", item["sha256"], item["metadata_sha256"],
@@ -221,7 +222,7 @@ class Lockfile:
                 if local_directory:
                     if not _valid_local_path(source["path"]) or item.get("direct") is not True:
                         raise ValueError("Invalid locked local directory source")
-                    selected_source = DirectoryBuildSource(**source)
+                    selected_source = DirectoryBuildSource(Path(source["path"]).as_posix(), source["sha256"])
                     item = item | {"url": ""}
                 else:
                     if source["url"] != item["url"]:
@@ -282,6 +283,7 @@ class Lockfile:
                 or path in paths
             ):
                 raise ValueError("Invalid or duplicate editable project in Evok lockfile")
+            editable = replace(editable, path=path.as_posix())
             if external:
                 BitPackedVersion(editable.version)
             distributions.add(editable.name)
@@ -392,7 +394,10 @@ class Lockfile:
 
 
 def _valid_local_path(path: str) -> bool:
-    return bool(path and "\x00" not in path and path == os.path.normpath(path))
+    if not path or "\x00" in path:
+        return False
+    normalized = os.path.normpath(path)
+    return path in (normalized, Path(normalized).as_posix())
 
 
 def _read_target(value, version: int) -> LockedTarget | tuple[tuple[str, str], ...]:

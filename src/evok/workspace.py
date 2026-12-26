@@ -64,10 +64,11 @@ def declared_indexes(project: Project) -> dict[str, str]:
 
 def _source_location(value: str, project: Project, root: Path | None) -> str:
     path = Path(value)
-    return (
+    normalized = (
         os.path.normpath(path) if path.is_absolute()
         else os.path.relpath(project.root / path, root or project.root)
     )
+    return Path(normalized).as_posix()
 
 
 def declared_sources(
