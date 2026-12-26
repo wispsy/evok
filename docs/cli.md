@@ -334,6 +334,11 @@ ev add 'rich>=13'
 ev remove rich --dry-run
 ```
 
+Pass `--script path.py` to edit dependencies in an existing PEP 723 script
+block. Preview the change with `--dry-run`. Edits preserve the source
+encoding, line endings, comments, and other metadata. If the script has an
+adjacent lock, run `ev lock --script path.py` after editing dependencies.
+
 These commands edit declarations. Environment changes use the install or sync workflow.
 
 ### `ev resolve <requirements...>`

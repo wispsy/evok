@@ -279,16 +279,22 @@ def cmd_prune(args: argparse.Namespace) -> int:
 
 
 def cmd_edit_dependencies(args: argparse.Namespace) -> int:
+    from evok.inline_script import plan_script_dependency_edit
     from evok.project_edit import plan_dependency_edit
 
     try:
-        edit = plan_dependency_edit(args.project, **{args.command: tuple(args.dependencies)})
+        changes = {args.command: tuple(args.dependencies)}
+        if args.script is None:
+            edit = plan_dependency_edit(args.project or ".", **changes)
+        else:
+            edit = plan_script_dependency_edit(args.script, **changes)
         if args.dry_run:
             preview = edit.preview()
             print(preview.rstrip("\n") if preview else "No dependency changes.")
         else:
-            print("Updated project dependencies." if edit.execute() else "No dependency changes.")
-    except (OSError, TypeError, ValueError) as error:
+            subject = "script" if args.script is not None else "project"
+            print(f"Updated {subject} dependencies." if edit.execute() else "No dependency changes.")
+    except (OSError, SyntaxError, TypeError, ValueError) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1
     return 0
@@ -742,7 +748,9 @@ def main(argv: list[str] | None = None) -> int:
     ):
         edit_parser = subparsers.add_parser(name, help=help_text)
         edit_parser.add_argument("dependencies", nargs="+", metavar=metavar)
-        edit_parser.add_argument("--project", default=".", help="Project directory")
+        edit_target = edit_parser.add_mutually_exclusive_group()
+        edit_target.add_argument("--project", help="Project directory")
+        edit_target.add_argument("--script", type=Path, help="Standalone PEP 723 script")
         edit_parser.add_argument(
             "--dry-run", action="store_true", help="Show the proposed TOML edit"
         )

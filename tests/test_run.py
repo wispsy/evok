@@ -2,6 +2,8 @@ import json
 import shutil
 import sys
 
+import pytest
+
 from evok.cli import main
 from evok.project_env import ProjectEnvironments
 
@@ -200,6 +202,79 @@ def test_script_lock_rejects_stale_metadata_and_target(tmp_path, capsys, monkeyp
     script.write_text('print("executed")\n', encoding="utf-8")
     assert main(["run", str(script)]) == 1
     assert "Script lock requires inline metadata" in capsys.readouterr().err
+
+
+def test_script_edit_preserves_source_and_changes_adjacent_lock(wheel_index, tmp_path, capfd):
+    wheel_index.add("example-pkg", "1.0")
+    script = tmp_path / "standalone.py"
+    source = (
+        "# coding: latin-1\r\n"
+        "# /// script\r\n"
+        '# requires-python = ">=3.11"\r\n'
+        "# dependencies = [\r\n"
+        "#     # keep my comment\r\n"
+        "# ]\r\n"
+        "#\r\n"
+        "# [tool.example]\r\n"
+        '# encoding = "café"\r\n'
+        "# ///\r\n"
+        "from example_pkg import main\r\n"
+        "main()"
+    ).encode("latin-1")
+    script.write_bytes(source)
+    lock = ["lock", "--script", str(script), "--index-url", wheel_index.url]
+    assert main(lock) == 0
+    lock_path = script.with_name(script.name + ".lock")
+    original_lock = lock_path.read_bytes()
+    capfd.readouterr()
+
+    requirement = "example-pkg; python_version >= '3.11'"
+    add = ["add", "--script", str(script), requirement]
+    assert main([*add, "--dry-run"]) == 0
+    assert requirement in capfd.readouterr().out
+    assert script.read_bytes() == source
+    assert main(add) == 0
+    edited = script.read_bytes()
+    assert edited == source.replace(
+        b"# ]\r\n", f'#     "{requirement}",\r\n# ]\r\n'.encode(),
+    )
+    assert main(add) == 0
+    assert "No dependency changes." in capfd.readouterr().out
+    assert script.read_bytes() == edited
+    assert lock_path.read_bytes() == original_lock
+    assert main(["run", str(script)]) == 1
+    assert "Script lock is stale" in capfd.readouterr().err
+    assert main(lock) == 0
+    capfd.readouterr()
+    assert main(["run", str(script)]) == 0
+    assert capfd.readouterr().out.strip() == "installed from a wheel"
+    assert main(["remove", "--script", str(script), "Example_pkg"]) == 0
+    assert b"keep my comment" in script.read_bytes()
+    assert requirement.encode() not in script.read_bytes()
+    assert main(["run", str(script)]) == 1
+    assert "Script lock is stale" in capfd.readouterr().err
+
+
+def test_script_edit_inserts_missing_dependencies_in_utf8_bom_script(tmp_path):
+    script = tmp_path / "script.py"
+    raw = '# /// script\n# [tool.example]\n# title = "café"\n# ///\nprint(1)\n'
+    script.write_bytes(raw.encode("utf-8-sig"))
+    assert main(["add", "example-pkg", "--script", str(script)]) == 0
+    expected = raw.replace("# [tool", '# dependencies = ["example-pkg"]\n# [tool')
+    assert script.read_bytes() == expected.encode("utf-8-sig")
+
+
+@pytest.mark.parametrize("raw", [
+    "# /// script\n# dependencies = []\nprint(1)\n",
+    "# /// script\n# dependencies = [\n# ///\n",
+    "# /// script\n# ///\n# /// script\n# ///\n",
+    "# /// script\n# ///\n# /// script\n# dependencies = []\n",
+])
+def test_script_edit_refuses_invalid_metadata_without_writing(raw, tmp_path):
+    script = tmp_path / "script.py"
+    script.write_bytes(raw.encode())
+    assert main(["add", "--script", str(script), "example-pkg"]) == 1
+    assert script.read_bytes() == raw.encode()
 
 
 def test_exec_runs_installed_tools_and_keeps_the_caller_directory(
