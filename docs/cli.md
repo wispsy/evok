@@ -458,6 +458,26 @@ wheels. Evok checks those wheels for the active target and reads their
 metadata from the verified archives. A dependency missing from the snapshot
 fails resolution.
 
+### `ev export [directory]`
+
+Export the wheel selection from a fresh `evok.lock` to standard output.
+Requirements use the selected artifact URL and SHA-256 for each package.
+Install in a clean environment matching the lock target with dependencies
+and index lookup disabled so pip uses the wheel set as exported.
+
+```sh
+ev export > requirements.txt
+python -m pip install --no-index --no-deps --require-hashes -r requirements.txt
+
+ev export --format pylock > pylock.toml
+uv pip sync pylock.toml
+```
+
+The pylock form records the selected CPython version, platform and machine,
+and the package index for indexed artifacts. Both formats export remote
+wheels. Evok reports editable installs, local or built source artifacts,
+and URL query strings as unsupported.
+
 ### `ev lock [directory]` and `ev sync [directory]`
 
 `ev lock` resolves and writes `evok.lock` with the selected wheel URLs, wheel
