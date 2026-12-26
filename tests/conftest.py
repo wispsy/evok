@@ -18,7 +18,7 @@ class WheelIndex:
 
     def add(
         self, name, version, dependencies=(), *, sidecar=True, extras=None,
-        module_source=None, **attributes,
+        module_source=None, scripts=None, **attributes,
     ):
         module = name.replace("-", "_")
         project = self.root / f"{name}-{version}"
@@ -37,6 +37,13 @@ class WheelIndex:
                 config.write("\n[project.optional-dependencies]\n")
                 for extra, extra_dependencies in extras.items():
                     config.write(f"{extra} = {json.dumps(extra_dependencies)}\n")
+        if scripts:
+            script_directory = project / "scripts"
+            script_directory.mkdir()
+            for command, content in scripts.items():
+                (script_directory / command).write_text(content, encoding="utf-8")
+            with (project / "pyproject.toml").open("a") as config:
+                config.write('\n[tool.evok-build]\ndata = { scripts = "scripts" }\n')
         builder = Builder(project)
         artifact = builder.execute(builder.plan("wheel"), self.root / "wheels")
         return self.offer(

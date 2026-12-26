@@ -589,8 +589,9 @@ exit status. The requested executable must exist inside the locked environment.
 
 ### `ev tool run [--index-url URL] <distribution> <command> [args...]`
 
-Run a console script declared by the named distribution in a separate cached
-environment. Use a plain package name, version requirement, or extras.
+Run a command installed by the named distribution in a separate cached
+environment. Both console entry points and executables supplied by the
+wheel are supported. Use a plain package name, version requirement, or extras.
 
 ```sh
 ev tool run 'ruff==0.17.6' ruff check src

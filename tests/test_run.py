@@ -367,7 +367,18 @@ def test_tool_run_selects_a_distribution_entry_point(wheel_index, capfd):
     assert main([*command, "example-pkg"]) == 0
     assert capfd.readouterr().out.strip() == "installed from a wheel"
     assert main([*command, "another-pkg"]) == 1
-    assert "does not provide console script" in capfd.readouterr().err
+    assert "does not provide command" in capfd.readouterr().err
+
+
+def test_tool_run_accepts_a_script_shipped_by_the_wheel(wheel_index, capfd):
+    wheel_index.add("bundled-tool", "1.0", scripts={
+        "bundled-run": "#!python\nimport sys\nprint(sys.argv[1:])\n",
+    })
+    command = ["tool", "run", "--index-url", wheel_index.url, "bundled-tool"]
+    assert main([*command, "bundled-run", "--flag"]) == 0
+    assert capfd.readouterr().out.strip() == "['--flag']"
+    assert main([*command, "python", "--version"]) == 1
+    assert "does not provide command" in capfd.readouterr().err
 
 
 def test_tool_run_replays_offline_and_ignores_the_project(wheel_index, tmp_path, capfd, monkeypatch):
