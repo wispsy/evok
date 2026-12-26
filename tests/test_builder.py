@@ -134,6 +134,21 @@ def test_editable_wheel_preserves_prepared_metadata(tmp_path):
 
 
 @pytest.mark.parametrize(
+    ("group", "table"), [("console_scripts", "scripts"), ("gui_scripts", "gui-scripts")]
+)
+def test_reserved_entry_point_groups_require_their_own_tables(tmp_path, group, table):
+    (tmp_path / "demo.py").touch()
+    (tmp_path / "pyproject.toml").write_text(
+        f'[project]\nname = "demo"\nversion = "1"\n'
+        f'[project.entry-points.{group}]\ndemo = "demo:main"\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError) as error:
+        Builder(tmp_path).plan("wheel")
+    assert str(error.value) == f"Use [project.{table}] instead of [project.entry-points.{group}]"
+
+
+@pytest.mark.parametrize(
     ("name", "settings", "files", "expected"),
     [
         ("thing-stubs", "", ("thing-stubs/__init__.pyi",), ("thing-stubs/__init__.pyi",)),

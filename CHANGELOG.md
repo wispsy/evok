@@ -1,5 +1,13 @@
 # Changelog
 
+## Evok Build 0.2.2
+
+- Reject reserved console and GUI groups under `[project.entry-points]` and
+  direct users to `[project.scripts]` or `[project.gui-scripts]`. Previously
+  the backend silently discarded the launcher declarations in these groups.
+- Verify that installed backend artifacts build without `packaging`,
+  PyInstaller, and Nuitka.
+
 ## 0.10.0
 
 - Run standalone PEP 723 scripts with isolated dependencies. Create and replay

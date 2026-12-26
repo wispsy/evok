@@ -18,6 +18,8 @@ Evok Build's own wheel and source distribution build using the backend in
 The backend requires Python 3.11+ and has zero runtime dependencies. The project
 being built declares its own Python requirement independently. The wheel,
 sdist, and editable build hooks support Linux, macOS, and Windows x64.
+Release qualification installs both backend artifacts and exercises their
+build hooks in environments without `packaging`, PyInstaller, or Nuitka.
 
 ## Installation
 
@@ -42,7 +44,7 @@ On macOS and Linux, install with Python 3.11 or newer. Set `PYTHON` to
 select another interpreter. The installer prints the isolated Python path.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/wispsy/evok/evok-build-v0.2.1/packages/evok-build/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/wispsy/evok/evok-build-v0.2.2/packages/evok-build/install.sh | sh
 ```
 
 ## Quickstart
@@ -91,7 +93,10 @@ there is no `src` directory. Editable installs expose the configured module
 root, so changes to package metadata still require reinstalling.
 
 The opt-in `evok_build.macos` API plans and builds an arm64 macOS application
-using Nuitka supplied by the application's build environment.
+using Nuitka supplied by the application's build environment. For applications
+that can run with an existing Python interpreter, Evok also offers
+[`ev build --zipapp`](https://github.com/wispsy/evok/blob/main/docs/cli.md#ev-build-directory) using the standard
+library. Native extension modules must be available outside the zip archive.
 
 ## Documentation
 
