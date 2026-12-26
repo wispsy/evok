@@ -368,3 +368,43 @@ def test_tool_run_selects_a_distribution_entry_point(wheel_index, capfd):
     assert capfd.readouterr().out.strip() == "installed from a wheel"
     assert main([*command, "another-pkg"]) == 1
     assert "does not provide console script" in capfd.readouterr().err
+
+
+def test_tool_run_replays_offline_and_ignores_the_project(wheel_index, tmp_path, capfd, monkeypatch):
+    wheel_index.add(
+        "isolated-tool", "1.0",
+        module_source=(
+            "import importlib.util, os, sys\n"
+            "from pathlib import Path\n"
+            "def main():\n"
+            "    assert Path(sys.prefix) == Path(os.environ['VIRTUAL_ENV'])\n"
+            "    assert importlib.util.find_spec('project_only') is None\n"
+            "    print(Path.cwd().name, sys.argv[1:])\n"
+            "    return 7\n"
+        ),
+    )
+    project = tmp_path / "caller"
+    project.mkdir()
+    (project / "pyproject.toml").write_text(
+        '[project]\nname = "caller"\ndependencies = ["unavailable"]\n', encoding="utf-8",
+    )
+    (project / ".python-version").write_text("invalid!\n", encoding="utf-8")
+    (project / "project_only.py").write_text("pass\n", encoding="utf-8")
+    monkeypatch.chdir(project)
+    monkeypatch.setenv("PYTHONPATH", str(project))
+    command = [
+        "--with-python", f"{sys.version_info.major}.{sys.version_info.minor}",
+        "tool", "run", "--index-url", wheel_index.url, "isolated-tool==1.0",
+        "isolated-tool", "--flag", "two words",
+    ]
+    assert main(command) == 7
+    assert capfd.readouterr().out.strip() == "caller ['--flag', 'two words']"
+    assert wheel_index.requests
+    wheel_index.requests.clear()
+    wheel_index.files.clear()
+    wheel_index.responses.clear()
+    assert main(command) == 7
+    assert capfd.readouterr().out.strip() == "caller ['--flag', 'two words']"
+    assert not wheel_index.requests
+    assert not (project / "evok.lock").exists()
+    assert not (project / ".evok").exists()
