@@ -26,7 +26,7 @@ class QuietHandler(SimpleHTTPRequestHandler):
         pass
 
 
-def build_fixture(root: Path) -> Path:
+def build_fixture(root: Path, *, payload_bytes: int = 512) -> Path:
     project = root / "fixture"
     package = project / "src" / "benchmark_fixture"
     package.mkdir(parents=True)
@@ -37,7 +37,7 @@ def build_fixture(root: Path) -> Path:
     random_bytes = random.Random(0)
     for number in range(128):
         (package / f"module_{number:03}.py").write_text(
-            f'PAYLOAD = "{random_bytes.randbytes(512).hex()}"\n'
+            f'PAYLOAD = "{random_bytes.randbytes(payload_bytes).hex()}"\n'
         )
     builder = Builder(project)
     return builder.execute(builder.plan("wheel"), root / "wheels").path
