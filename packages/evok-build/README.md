@@ -77,8 +77,11 @@ The installed-artifact qualification compares Evok Build with a pinned
 and nested module roots, case-sensitive and recursive file selection, and
 rejection of a missing module root. For each layout it compares distribution
 payloads, including a wheel rebuilt from the sdist. For the namespace fixture,
-it also checks selected metadata and runs the console entry point after both
-regular and editable installs.
+it compares dependency markers, extras, entry points, and license metadata
+in built wheels and through the PEP 517 preparation hook. The comparison
+allows formatting and header order to vary. A prepared `RECORD` can be
+regenerated when the final wheel is assembled. The fixture also runs the
+console entry point after both regular and editable installs.
 
 Set `module-root = ""` explicitly for a portable flat configuration. Evok
 Build also falls back to the project root when `module-root` is omitted and
