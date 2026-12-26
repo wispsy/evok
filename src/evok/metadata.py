@@ -1,13 +1,15 @@
 """PyPI metadata fetcher and HTTP Range tail-reader for remote wheel ZIP central directories.
 
-Implements PEP 658 direct metadata download, PEP 691 JSON Simple API queries,
+Implements PEP 658 direct metadata download, JSON and HTML Simple API queries,
 and zero-download HTTP Range requests reading the ZIP Central Directory.
 """
 
 from __future__ import annotations
 
+import base64
 import email.parser
 import json
+import os
 import re
 import struct
 import urllib.error
@@ -15,11 +17,15 @@ import urllib.parse
 import urllib.request
 import zlib
 from dataclasses import dataclass, field
+from html.parser import HTMLParser
 from typing import Any
 
 EOCD_SIGNATURE = b"PK\x05\x06"
 CENTRAL_DIR_SIGNATURE = b"PK\x01\x02"
 LOCAL_HEADER_SIGNATURE = b"PK\x03\x04"
+_SIMPLE_JSON = "application/vnd.pypi.simple.v1+json"
+_SIMPLE_HTML = "application/vnd.pypi.simple.v1+html"
+_SIMPLE_ACCEPT = f"{_SIMPLE_JSON}, {_SIMPLE_HTML};q=0.9, text/html;q=0.8"
 
 
 @dataclass
@@ -184,22 +190,101 @@ def _validate_index_url(url: str) -> None:
 
 
 class _IndexRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def __init__(self, authorize):
+        self.authorize = authorize
+
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         _validate_index_url(newurl)
         if req.type == "https" and urllib.parse.urlsplit(newurl).scheme != "https":
             raise ValueError("An HTTPS index URL redirected to an insecure URL")
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if redirected is not None and req.has_header("Authorization"):
+            self.authorize(redirected)
+        return redirected
+
+
+def _request_scope(url: str) -> tuple[tuple[str, str | None, int], str]:
+    parsed = urllib.parse.urlsplit(url)
+    port = parsed.port
+    if port is None:
+        port = 443 if parsed.scheme == "https" else 80
+    origin = (parsed.scheme, parsed.hostname, port)
+    path = urllib.parse.unquote(parsed.path)
+    if "%" in path or "\\" in path or any(
+        ord(character) < 32 for character in path
+    ) or any(part in {".", ".."} for part in path.split("/")):
+        path = ""
+    return origin, path
+
+
+class _SimpleHTML(HTMLParser):
+    def __init__(self, project_url: str):
+        super().__init__()
+        self.project_url = project_url
+        self.files = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag != "a":
+            return
+        attrs = dict(attrs)
+        href = attrs.get("href")
+        if not href:
+            return
+        url = urllib.parse.urljoin(self.project_url, href)
+        path = urllib.parse.urlsplit(url)
+        filename = urllib.parse.unquote(path.path.rsplit("/", 1)[-1])
+        if not filename or "/" in filename or "\\" in filename:
+            return
+        algorithm, _, digest = path.fragment.partition("=")
+        metadata = attrs.get("data-core-metadata", attrs.get("data-dist-info-metadata")) or ""
+        meta_algorithm, _, meta_digest = metadata.partition("=")
+        self.files.append({
+            "filename": filename,
+            "url": url,
+            "hashes": {algorithm: digest},
+            "requires-python": attrs.get("data-requires-python"),
+            "yanked": (attrs.get("data-yanked") or True) if "data-yanked" in attrs else False,
+            "core-metadata": {meta_algorithm: meta_digest},
+        })
 
 
 class PyPISimpleClient:
-    """Client for PyPI Simple API (PEP 691 JSON & PEP 658 Metadata)."""
+    """Client for JSON and HTML Simple listings and their artifact metadata."""
 
     def __init__(self, index_url: str = "https://pypi.org/simple/") -> None:
         _validate_index_url(index_url)
         if urllib.parse.urlsplit(index_url).query or urllib.parse.urlsplit(index_url).fragment:
             raise ValueError("The Simple API base URL cannot contain a query or fragment")
         self.index_url = index_url.rstrip("/") + "/"
-        self._opener = urllib.request.build_opener(_IndexRedirectHandler())
+        self._credential_scope = _request_scope(self.index_url)
+        self._opener = urllib.request.build_opener(_IndexRedirectHandler(self._authorize))
+
+    def _authorize(self, request: urllib.request.Request) -> None:
+        configured = os.environ.get("EVOK_INDEX_CREDENTIALS")
+        if not configured:
+            return
+        origin, prefix = self._credential_scope
+        request_origin, path = _request_scope(request.full_url)
+        if not prefix or origin != request_origin or not path.startswith(prefix):
+            return
+        try:
+            credentials = json.loads(configured)
+            if not isinstance(credentials, dict):
+                raise TypeError
+            if self.index_url not in credentials:
+                return
+            entry = credentials[self.index_url]
+            if not isinstance(entry, dict) or set(entry) != {"username", "password"}:
+                raise ValueError
+            username, password = entry["username"], entry["password"]
+            if not isinstance(username, str) or not isinstance(password, str) or ":" in username:
+                raise ValueError
+            if not username or not password or any(ord(char) < 32 for char in username + password):
+                raise ValueError
+            value = base64.b64encode(f"{username}:{password}".encode()).decode("ascii")
+        except (TypeError, ValueError):
+            raise ValueError("Invalid EVOK_INDEX_CREDENTIALS configuration") from None
+        request.add_unredirected_header("Authorization", f"Basic {value}")
 
     def open_response(self, url: str, *, accept: str | None = None):
         """Open a response through the index client's URL and redirect policy."""
@@ -208,29 +293,56 @@ class PyPISimpleClient:
         if accept is not None:
             headers["Accept"] = accept
         request = urllib.request.Request(url, headers=headers)
-        return self._opener.open(request, timeout=15)
+        self._authorize(request)
+        try:
+            return self._opener.open(request, timeout=15)
+        except urllib.error.HTTPError as error:
+            if not request.has_header("Authorization"):
+                raise
+            raise urllib.error.HTTPError(
+                request.full_url, error.code, "Index request failed", error.headers, error.fp
+            ) from None
 
     def read(self, url: str, *, limit: int, accept: str | None = None) -> bytes:
         """Read a bounded response from the index or an artifact host."""
         with self.open_response(url, accept=accept) as response:
-            content = response.read(limit + 1)
+            return self._read_bounded(response, limit)
+
+    @staticmethod
+    def _read_bounded(response, limit: int) -> bytes:
+        content = response.read(limit + 1)
         if len(content) > limit:
             raise ValueError(f"Index response exceeds {limit} bytes")
         return content
 
     def fetch_project_info(self, project_name: str) -> dict[str, Any]:
-        """Fetch project release metadata via PEP 691 JSON Simple API."""
+        """Fetch project release metadata, preferring a JSON Simple listing."""
         safe_name = re.sub(r"[-_.]+", "-", project_name).lower()
         url = f"{self.index_url}{safe_name}/"
         try:
-            data = self.read(url, limit=16 * 1024**2, accept="application/vnd.pypi.simple.v1+json")
+            with self.open_response(url, accept=_SIMPLE_ACCEPT) as response:
+                data = self._read_bounded(response, 16 * 1024**2)
+                headers = getattr(response, "headers", None)
+                media_type = headers.get("Content-Type", "") if headers else ""
+                content_type = media_type.split(";", 1)[0].strip().lower()
+                project_url = getattr(response, "url", url)
         except urllib.error.HTTPError as e:
             if e.code == 404:
                 raise FileNotFoundError(f"Package '{project_name}' not found in the index") from e
             raise
+        if content_type in (_SIMPLE_HTML, "text/html"):
+            parser = _SimpleHTML(project_url)
+            parser.feed(data.decode("utf-8"))
+            parser.close()
+            return {"files": parser.files}
+        if content_type not in ("", _SIMPLE_JSON, "application/json"):
+            raise ValueError(f"Unsupported Simple API content type for {safe_name}")
         result = json.loads(data)
         if not isinstance(result, dict) or not isinstance(result.get("files"), list):
             raise TypeError(f"Invalid Simple API response for {safe_name}")
+        for entry in result["files"]:
+            if isinstance(entry, dict) and isinstance(entry.get("url"), str):
+                entry["url"] = urllib.parse.urljoin(project_url, entry["url"])
         return result
 
     def fetch_pep658_metadata(self, wheel_url: str) -> PackageMetadata:

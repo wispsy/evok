@@ -73,7 +73,7 @@ class WheelIndex:
         if url in self.responses:
             return io.BytesIO(self.responses[url])
         if url.startswith(self.url):
-            assert request.get_header("Accept") == "application/vnd.pypi.simple.v1+json"
+            assert request.get_header("Accept").split(", ")[0] == "application/vnd.pypi.simple.v1+json"
             name = url.removeprefix(self.url).rstrip("/")
             if name in self.files:
                 return io.BytesIO(json.dumps({"files": self.files[name]}).encode())

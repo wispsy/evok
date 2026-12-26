@@ -534,6 +534,18 @@ def cmd_lock(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_export(args: argparse.Namespace) -> int:
+    from evok.lock_export import export_lock
+
+    try:
+        contents = export_lock(args.path, args.format)
+    except (OSError, TypeError, ValueError) as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return 1
+    print(contents, end="")
+    return 0
+
+
 def cmd_environment(args: argparse.Namespace) -> int:
     import json
     import subprocess
@@ -837,6 +849,10 @@ def main(argv: list[str] | None = None, *, _selected: bool = False) -> int:
     p_lock.add_argument("--platform-release", help="Value for the platform_release marker")
     p_lock.add_argument("--platform-build", help="Value for the platform_version marker")
 
+    p_export = subparsers.add_parser("export", help="Export exact wheels from evok.lock")
+    p_export.add_argument("path", nargs="?", default=".", help="Project directory")
+    p_export.add_argument("--format", choices=("requirements", "pylock"), default="requirements")
+
     p_sync = subparsers.add_parser("sync", help="Install exact wheels from evok.lock")
     p_sync.add_argument("path", nargs="?", default=".", help="Project directory")
     p_sync.add_argument("--dry-run", action="store_true", help="Show locked wheels and hashes")
@@ -947,6 +963,7 @@ def main(argv: list[str] | None = None, *, _selected: bool = False) -> int:
         "resolve": cmd_resolve,
         "install": cmd_install,
         "lock": cmd_lock,
+        "export": cmd_export,
         "sync": cmd_install,
         "env": cmd_environment,
         "cache": cmd_cache,

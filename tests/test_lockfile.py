@@ -1,4 +1,6 @@
+import io
 import json
+import tomllib
 from dataclasses import replace
 from urllib.error import HTTPError
 
@@ -9,6 +11,50 @@ from evok.lockfile import LOCK_NAME, Lockfile, plan_lock, plan_sync
 from evok.markers import marker_environment
 from evok.project_env import ProjectEnvironments
 from evok.targets import ResolutionTarget
+
+
+def test_html_simple_index_locks_verified_artifacts(wheel_index, tmp_path):
+    url = wheel_index.add("example-pkg", "1.0")
+    wheel_index.add("example-pkg", "2.0")
+    old, newer = wheel_index.files["example-pkg"]
+    page = io.BytesIO(
+        (
+            "<!doctype html><html><body>"
+            f'<a href="../files/{old["filename"]}#sha256={old["hashes"]["sha256"]}" '
+            f'data-dist-info-metadata="sha256={old["core-metadata"]["sha256"]}" '
+            'data-requires-python="&gt;=3.11">wheel</a>'
+            f'<a href="{newer["url"]}#sha256={newer["hashes"]["sha256"]}" data-yanked>yanked</a>'
+            f'<a href="{newer["url"]}" data-core-metadata="true">unhashed</a>'
+            f'<a href="{newer["url"]}#sha256={newer["hashes"]["sha256"]}" '
+            'data-requires-python="&gt;=99">other Python</a>'
+            "</body></html>"
+        ).encode()
+    )
+    page.headers = {"Content-Type": "application/vnd.pypi.simple.v1+html; charset=utf-8"}
+    page.url = "https://files.example.test/projects/example-pkg/"
+    canonical = f"https://files.example.test/projects/files/{old['filename']}"
+    wheel_index.responses[canonical] = wheel_index.responses[url]
+    wheel_index.responses[canonical + ".metadata"] = wheel_index.responses[url + ".metadata"]
+    open_response = wheel_index.open
+
+    def open_html(request, timeout):
+        if request.full_url == wheel_index.url + "example-pkg/":
+            assert "text/html" in request.get_header("Accept")
+            return page
+        return open_response(request, timeout)
+
+    wheel_index.open = open_html
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "consumer"\ndependencies = ["example-pkg"]\n'
+    )
+    assert main(["lock", str(tmp_path), "--index-url", wheel_index.url]) == 0
+    (wheel,) = Lockfile.from_json((tmp_path / LOCK_NAME).read_text()).wheels
+    assert wheel.url == canonical
+    assert wheel.sha256 == old["hashes"]["sha256"]
+    assert wheel.metadata_sha256 == old["core-metadata"]["sha256"]
+    assert wheel_index.requests == [canonical + ".metadata"]
+    assert main(["sync", str(tmp_path)]) == 0
+    assert wheel_index.requests[-1] == canonical
 
 
 def test_lock_is_deterministic_and_sync_consumes_only_artifacts(wheel_index, tmp_path, capsys):
@@ -44,6 +90,69 @@ def test_lock_is_deterministic_and_sync_consumes_only_artifacts(wheel_index, tmp
     config.write_text(text.replace("example-pkg", "another"))
     assert main(["sync", str(tmp_path)]) == 1
     assert "stale" in capsys.readouterr().err
+
+
+def test_export_preserves_artifacts_for_the_selected_target(wheel_index, tmp_path, capsys):
+    indexed = wheel_index.add("indexed", "1.0")
+    direct = wheel_index.add("direct", "2.0")
+    indexed_hash = wheel_index.digest(wheel_index.responses[indexed])
+    direct_hash = wheel_index.digest(wheel_index.responses[direct])
+    manifest = tmp_path / "pyproject.toml"
+    manifest.write_text(
+        '[project]\nname = "consumer"\ndependencies = ['
+        f'"indexed", "direct @ {direct}#sha256={direct_hash}", '
+        '"other; sys_platform == \'never\'"]\n'
+        f'[tool.evok.indexes]\nmirror = "{wheel_index.url}"\n'
+    )
+    assert main(["lock", str(tmp_path)]) == 0
+    capsys.readouterr()
+    lock_path = tmp_path / LOCK_NAME
+    before = lock_path.read_bytes()
+    wheel_index.requests.clear()
+    args = ["export", str(tmp_path)]
+    assert main(args) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        f"direct @ {direct} --hash=sha256:{direct_hash}",
+        f"indexed @ {indexed} --hash=sha256:{indexed_hash}",
+    ]
+    assert main([*args, "--format", "pylock"]) == 0
+    output = capsys.readouterr().out
+    pylock = tomllib.loads(output)
+    assert pylock["requires-python"] == "==" + marker_environment()["python_full_version"]
+    assert f"sys_platform == '{marker_environment()['sys_platform']}'" in pylock["environments"][0]
+    assert [package["name"] for package in pylock["packages"]] == ["direct", "indexed"]
+    chosen_direct, chosen_indexed = pylock["packages"]
+    assert "index" not in chosen_direct
+    assert chosen_indexed["index"] == wheel_index.url
+    for package, url, digest in (
+        (chosen_direct, direct, direct_hash), (chosen_indexed, indexed, indexed_hash),
+    ):
+        (wheel,) = package["wheels"]
+        assert wheel == {"name": url.rsplit("/", 1)[1], "url": url, "hashes": {"sha256": digest}}
+    assert main([*args, "--format", "pylock"]) == 0
+    assert capsys.readouterr().out == output
+    assert lock_path.read_bytes() == before and wheel_index.requests == []
+
+    manifest.write_text(manifest.read_text().replace('"indexed"', '"new-package"'))
+    assert main(args) == 1
+    error = capsys.readouterr()
+    assert error.out == "" and "stale" in error.err
+
+
+def test_export_refuses_query_bearing_artifact_urls(wheel_index, tmp_path, capsys):
+    wheel_index.add("indexed", "1.0")
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "consumer"\ndependencies = ["indexed"]\n'
+    )
+    assert main(["lock", str(tmp_path), "--index-url", wheel_index.url]) == 0
+    capsys.readouterr()
+    path = tmp_path / LOCK_NAME
+    lock = json.loads(path.read_text())
+    lock["wheels"][0]["url"] += "?sample=opaque"
+    path.write_text(json.dumps(lock))
+    assert main(["export", str(tmp_path)]) == 1
+    error = capsys.readouterr()
+    assert error.out == "" and "plain artifact URL" in error.err and "opaque" not in error.err
 
 
 @pytest.fixture

@@ -22,7 +22,7 @@ source distributions, and locked editable installs.
 
 ## Key Highlights
 
-- **Package Index Resolution**: Selects compatible wheels from the JSON Simple API, including transitive dependencies.
+- **Package Index Resolution**: Selects compatible wheels from the Simple API (JSON or HTML), including transitive dependencies.
 - **Project Installation**: Inspect exact wheel hashes with `ev install --dry-run`, then install into an isolated project environment.
 - **Workspaces**: Use a shared lock and environment for editable local projects, select dependency groups, and build in dependency order.
 - **In-Process Import Hooks**: Load modules from selected directories with scoped `sys.meta_path` hooks.
