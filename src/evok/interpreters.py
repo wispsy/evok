@@ -78,14 +78,14 @@ def _path_candidates():
 
 
 def select_interpreter(
-    request: str | None, root: Path, requires_python: str | None,
+    request: str | None, root: Path | None, requires_python: str | None,
 ) -> Interpreter | None:
     """Apply explicit selection, the project pin, then the compatible host or PATH."""
     import platform
     import struct
 
-    pin = root / ".python-version"
-    if request is None and pin.is_file():
+    pin = root / ".python-version" if root is not None else None
+    if request is None and pin is not None and pin.is_file():
         request = pin.read_text(encoding="utf-8").strip()
         if not _VERSION.fullmatch(request):
             raise ValueError(f"{pin} must contain one CPython version such as 3.14")

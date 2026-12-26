@@ -358,3 +358,13 @@ def test_exec_runs_installed_tools_and_keeps_the_caller_directory(
     assert "unavailable in the locked environment" in capfd.readouterr().err
     assert main(["exec", "--project", str(tmp_path), "/bin/sh"]) == 1
     assert "installed command name" in capfd.readouterr().err
+
+
+def test_tool_run_selects_a_distribution_entry_point(wheel_index, capfd):
+    wheel_index.add("example-pkg", "1.0", ["another-pkg"])
+    wheel_index.add("another-pkg", "1.0")
+    command = ["tool", "run", "--index-url", wheel_index.url, "example-pkg==1.0"]
+    assert main([*command, "example-pkg"]) == 0
+    assert capfd.readouterr().out.strip() == "installed from a wheel"
+    assert main([*command, "another-pkg"]) == 1
+    assert "does not provide console script" in capfd.readouterr().err
