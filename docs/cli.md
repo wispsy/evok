@@ -506,6 +506,16 @@ independent of any enclosing project. Runs with the same declarations, index
 and interpreter reuse the cached lock. The Python running Evok must satisfy
 `requires-python`. Use `ev run --index-url URL main.py` to select another index.
 
+To share the exact dependency selection alongside the script, run
+`ev lock --script main.py` and commit the resulting `main.py.lock`. Add
+`--dry-run` to print the proposed lock, or `--index-url URL` to lock from a
+different index. Each lock records one interpreter and platform target.
+
+When the adjacent file exists, `ev run main.py` replays its verified artifacts
+without resolving again. It can run offline when those artifacts are in the
+cache. Run `ev lock --script main.py` again after changing the script's
+dependency declarations or moving to an incompatible target.
+
 ### `ev exec [--project directory] [-m] <target> [args...]`
 
 Run an executable from the locked environment's `bin` directory or use `-m`
