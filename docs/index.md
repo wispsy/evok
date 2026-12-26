@@ -9,7 +9,7 @@ the supported platforms and where to get the two distributions.
 
 ## Core Features
 
-- Resolve and install compatible universal and platform wheels from PyPI or a JSON Simple index.
+- Resolve and install compatible universal and platform wheels from PyPI or a JSON or HTML Simple index.
 - Rebuild isolated environments from a shared verified wheel cache.
 - Record a lock, reuse completed environments, and run scripts with exact project dependencies.
 - Inspect project dependency and build plans before execution.

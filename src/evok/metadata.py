@@ -1,6 +1,6 @@
 """PyPI metadata fetcher and HTTP Range tail-reader for remote wheel ZIP central directories.
 
-Implements PEP 658 direct metadata download, PEP 691 JSON Simple API queries,
+Implements PEP 658 direct metadata download, JSON and HTML Simple API queries,
 and zero-download HTTP Range requests reading the ZIP Central Directory.
 """
 
@@ -15,11 +15,15 @@ import urllib.parse
 import urllib.request
 import zlib
 from dataclasses import dataclass, field
+from html.parser import HTMLParser
 from typing import Any
 
 EOCD_SIGNATURE = b"PK\x05\x06"
 CENTRAL_DIR_SIGNATURE = b"PK\x01\x02"
 LOCAL_HEADER_SIGNATURE = b"PK\x03\x04"
+_SIMPLE_JSON = "application/vnd.pypi.simple.v1+json"
+_SIMPLE_HTML = "application/vnd.pypi.simple.v1+html"
+_SIMPLE_ACCEPT = f"{_SIMPLE_JSON}, {_SIMPLE_HTML};q=0.9, text/html;q=0.8"
 
 
 @dataclass
@@ -191,8 +195,39 @@ class _IndexRedirectHandler(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+class _SimpleHTML(HTMLParser):
+    def __init__(self, project_url: str):
+        super().__init__()
+        self.project_url = project_url
+        self.files = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag != "a":
+            return
+        attrs = dict(attrs)
+        href = attrs.get("href")
+        if not href:
+            return
+        url = urllib.parse.urljoin(self.project_url, href)
+        path = urllib.parse.urlsplit(url)
+        filename = urllib.parse.unquote(path.path.rsplit("/", 1)[-1])
+        if not filename or "/" in filename or "\\" in filename:
+            return
+        algorithm, _, digest = path.fragment.partition("=")
+        metadata = attrs.get("data-core-metadata", attrs.get("data-dist-info-metadata")) or ""
+        meta_algorithm, _, meta_digest = metadata.partition("=")
+        self.files.append({
+            "filename": filename,
+            "url": url,
+            "hashes": {algorithm: digest},
+            "requires-python": attrs.get("data-requires-python"),
+            "yanked": (attrs.get("data-yanked") or True) if "data-yanked" in attrs else False,
+            "core-metadata": {meta_algorithm: meta_digest},
+        })
+
+
 class PyPISimpleClient:
-    """Client for PyPI Simple API (PEP 691 JSON & PEP 658 Metadata)."""
+    """Client for JSON and HTML Simple listings and their artifact metadata."""
 
     def __init__(self, index_url: str = "https://pypi.org/simple/") -> None:
         _validate_index_url(index_url)
@@ -213,24 +248,43 @@ class PyPISimpleClient:
     def read(self, url: str, *, limit: int, accept: str | None = None) -> bytes:
         """Read a bounded response from the index or an artifact host."""
         with self.open_response(url, accept=accept) as response:
-            content = response.read(limit + 1)
+            return self._read_bounded(response, limit)
+
+    @staticmethod
+    def _read_bounded(response, limit: int) -> bytes:
+        content = response.read(limit + 1)
         if len(content) > limit:
             raise ValueError(f"Index response exceeds {limit} bytes")
         return content
 
     def fetch_project_info(self, project_name: str) -> dict[str, Any]:
-        """Fetch project release metadata via PEP 691 JSON Simple API."""
+        """Fetch project release metadata, preferring a JSON Simple listing."""
         safe_name = re.sub(r"[-_.]+", "-", project_name).lower()
         url = f"{self.index_url}{safe_name}/"
         try:
-            data = self.read(url, limit=16 * 1024**2, accept="application/vnd.pypi.simple.v1+json")
+            with self.open_response(url, accept=_SIMPLE_ACCEPT) as response:
+                data = self._read_bounded(response, 16 * 1024**2)
+                headers = getattr(response, "headers", None)
+                media_type = headers.get("Content-Type", "") if headers else ""
+                content_type = media_type.split(";", 1)[0].strip().lower()
+                project_url = getattr(response, "url", url)
         except urllib.error.HTTPError as e:
             if e.code == 404:
                 raise FileNotFoundError(f"Package '{project_name}' not found in the index") from e
             raise
+        if content_type in (_SIMPLE_HTML, "text/html"):
+            parser = _SimpleHTML(project_url)
+            parser.feed(data.decode("utf-8"))
+            parser.close()
+            return {"files": parser.files}
+        if content_type not in ("", _SIMPLE_JSON, "application/json"):
+            raise ValueError(f"Unsupported Simple API content type for {safe_name}")
         result = json.loads(data)
         if not isinstance(result, dict) or not isinstance(result.get("files"), list):
             raise TypeError(f"Invalid Simple API response for {safe_name}")
+        for entry in result["files"]:
+            if isinstance(entry, dict) and isinstance(entry.get("url"), str):
+                entry["url"] = urllib.parse.urljoin(project_url, entry["url"])
         return result
 
     def fetch_pep658_metadata(self, wheel_url: str) -> PackageMetadata:

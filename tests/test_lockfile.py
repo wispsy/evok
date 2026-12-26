@@ -1,3 +1,4 @@
+import io
 import json
 from dataclasses import replace
 from urllib.error import HTTPError
@@ -9,6 +10,50 @@ from evok.lockfile import LOCK_NAME, Lockfile, plan_lock, plan_sync
 from evok.markers import marker_environment
 from evok.project_env import ProjectEnvironments
 from evok.targets import ResolutionTarget
+
+
+def test_html_simple_index_locks_verified_artifacts(wheel_index, tmp_path):
+    url = wheel_index.add("example-pkg", "1.0")
+    wheel_index.add("example-pkg", "2.0")
+    old, newer = wheel_index.files["example-pkg"]
+    page = io.BytesIO(
+        (
+            "<!doctype html><html><body>"
+            f'<a href="../files/{old["filename"]}#sha256={old["hashes"]["sha256"]}" '
+            f'data-dist-info-metadata="sha256={old["core-metadata"]["sha256"]}" '
+            'data-requires-python="&gt;=3.11">wheel</a>'
+            f'<a href="{newer["url"]}#sha256={newer["hashes"]["sha256"]}" data-yanked>yanked</a>'
+            f'<a href="{newer["url"]}" data-core-metadata="true">unhashed</a>'
+            f'<a href="{newer["url"]}#sha256={newer["hashes"]["sha256"]}" '
+            'data-requires-python="&gt;=99">other Python</a>'
+            "</body></html>"
+        ).encode()
+    )
+    page.headers = {"Content-Type": "application/vnd.pypi.simple.v1+html; charset=utf-8"}
+    page.url = "https://files.example.test/projects/example-pkg/"
+    canonical = f"https://files.example.test/projects/files/{old['filename']}"
+    wheel_index.responses[canonical] = wheel_index.responses[url]
+    wheel_index.responses[canonical + ".metadata"] = wheel_index.responses[url + ".metadata"]
+    open_response = wheel_index.open
+
+    def open_html(request, timeout):
+        if request.full_url == wheel_index.url + "example-pkg/":
+            assert "text/html" in request.get_header("Accept")
+            return page
+        return open_response(request, timeout)
+
+    wheel_index.open = open_html
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "consumer"\ndependencies = ["example-pkg"]\n'
+    )
+    assert main(["lock", str(tmp_path), "--index-url", wheel_index.url]) == 0
+    (wheel,) = Lockfile.from_json((tmp_path / LOCK_NAME).read_text()).wheels
+    assert wheel.url == canonical
+    assert wheel.sha256 == old["hashes"]["sha256"]
+    assert wheel.metadata_sha256 == old["core-metadata"]["sha256"]
+    assert wheel_index.requests == [canonical + ".metadata"]
+    assert main(["sync", str(tmp_path)]) == 0
+    assert wheel_index.requests[-1] == canonical
 
 
 def test_lock_is_deterministic_and_sync_consumes_only_artifacts(wheel_index, tmp_path, capsys):

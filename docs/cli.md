@@ -53,7 +53,9 @@ requirements.
 
 ### Named package indexes
 
-Set index names and JSON Simple API URLs in the project or workspace root.
+Set index names and Simple API URLs in the project or workspace root. Evok
+prefers JSON listings and also accepts HTML listings with SHA-256 artifact
+links. Yanked and incompatible files are skipped in either format.
 
 ```toml
 [tool.evok.indexes]
@@ -141,7 +143,7 @@ provenance in the installed distribution.
 ### Source distribution dependencies
 
 Evok resolves hash-identified PEP 625 `.tar.gz` sources and legacy `.zip`
-source archives from a JSON Simple index. Both formats require one top-level
+source archives from a JSON or HTML Simple index. Both formats require one top-level
 directory matching the archive basename. To select a particular archive, use a direct requirement
 with its SHA256 fragment. The archive must contain `pyproject.toml`
 with a declared PEP 517 backend and matching `PKG-INFO`. Evok checks
@@ -394,7 +396,7 @@ ev resolve --index-url https://mirror.example.org/simple/ "rich>=13.0"
 ```
 
 Evok supports universal Python 3 wheels and compatible CPython platform wheels
-with a SHA256 advertised by a JSON Simple index. Platform selection covers
+with a SHA256 advertised by a JSON or HTML Simple index. Platform selection covers
 macOS arm64, x86-64 and universal2, and glibc Linux x86-64 and AArch64. It checks
 Python requirements, ABI and platform tags, and base dependency markers for the
 current interpreter. It skips yanked releases. Evok resolves extras requested

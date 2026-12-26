@@ -6,7 +6,7 @@ Evok (`ev`) is a pure-Python package manager, dependency resolver, builder, and 
 
 ## 1. Index resolution and project installation
 
-`PyPIProvider` lists files through the JSON Simple API and gives the resolver
+`PyPIProvider` lists files through the Simple API (JSON or HTML) and gives the resolver
 universal or supported platform wheels compatible with the active interpreter. When the resolver
 considers a candidate, it reads and verifies the advertised core metadata
 sidecar. If the index supplies no sidecar SHA256, Evok verifies the entire
