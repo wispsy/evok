@@ -314,13 +314,14 @@ def cmd_resolve(args: argparse.Namespace) -> int:
 
 
 def cmd_run(args: argparse.Namespace) -> int:
-    """Execute a project script with its locked environment."""
+    """Execute a script with its project or inline dependencies."""
     import os
     import runpy
     import subprocess
     import zipfile
 
     from evok.environment import Environment
+    from evok.inline_script import read_script_metadata, script_environment
     from evok.lockfile import locked_environment
     from evok.project import find_project
     from evok.resolver import ResolutionError
@@ -333,12 +334,19 @@ def cmd_run(args: argparse.Namespace) -> int:
         return 1
 
     try:
-        workspace = Workspace.discover(script_path.parent)
-        project = (
-            workspace.root_project if workspace is not None else find_project(script_path.parent)
-        )
-        if project is not None:
-            with locked_environment(project.root) as (_, environment):
+        metadata = read_script_metadata(script_path)
+        if metadata is not None:
+            environment_context = script_environment(metadata, index_url=args.index_url)
+        else:
+            if args.index_url is not None:
+                raise ValueError("--index-url requires inline script metadata")
+            workspace = Workspace.discover(script_path.parent)
+            project = (
+                workspace.root_project if workspace is not None else find_project(script_path.parent)
+            )
+            environment_context = locked_environment(project.root) if project else None
+        if environment_context is not None:
+            with environment_context as (_, environment):
                 scripts = scripts_path(environment)
                 variables = os.environ | {
                     "VIRTUAL_ENV": str(environment),
@@ -809,7 +817,8 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     # run
-    p_run = subparsers.add_parser("run", help="Run a script in its project's locked environment")
+    p_run = subparsers.add_parser("run", help="Run a script with its project or inline dependencies")
+    p_run.add_argument("--index-url", help="Simple API index for inline script dependencies")
     p_run.add_argument("script", help="Python script to run")
     p_run.add_argument("args", nargs=argparse.REMAINDER, help="Arguments passed to script")
 

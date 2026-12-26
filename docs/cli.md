@@ -480,12 +480,31 @@ Run a script using the closest project above its location. Evok requires a fresh
 `evok.lock`, provisions the selected environment if needed, and launches the
 script with that interpreter. `ev lock` prepares a lock, and `ev install`
 resolves, locks and provisions in one command. The script receives its arguments
-and its exit status is forwarded. Standalone scripts keep in-process execution.
+and its exit status is forwarded. Standalone scripts without inline metadata
+keep in-process execution.
 
 ```bash
 ev lock
 ev run main.py --flag value
 ```
+
+For a standalone script with dependencies, add an
+[inline script metadata block](https://packaging.python.org/en/latest/specifications/inline-script-metadata/).
+
+```python
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["rich"]
+# ///
+from rich import print
+
+print("[green]Ready[/green]")
+```
+
+`ev run main.py` resolves the declared dependencies in a cached environment
+independent of any enclosing project. Runs with the same declarations, index
+and interpreter reuse the cached lock. The Python running Evok must satisfy
+`requires-python`. Use `ev run --index-url URL main.py` to select another index.
 
 ### `ev exec [--project directory] [-m] <target> [args...]`
 
