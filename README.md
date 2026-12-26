@@ -35,7 +35,7 @@ source distributions, and locked editable installs.
 
 ### Installation and compatibility
 
-Evok 0.9 and Evok Build 0.2 run on CPython 3.11+. Release qualification covers
+Evok and Evok Build run on CPython 3.11+. Release qualification covers
 Linux x64, macOS arm64, and Windows x64 on Python 3.11 through 3.14.
 The backend can be used with pip, uv, or any PEP 517 frontend. Evok depends on
 the first-party backend. Neither distribution requires third-party Python
@@ -47,7 +47,7 @@ and source archives for these versions. To install from downloaded release
 wheels, pass both files to pip from the directory where you saved them.
 
 ```sh
-python -m pip install evok_build-0.2.1-py3-none-any.whl evok-0.10.0-py3-none-any.whl
+python -m pip install evok_build-0.2.2-py3-none-any.whl evok-0.10.0-py3-none-any.whl
 ev --version
 ```
 
