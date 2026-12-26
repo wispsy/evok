@@ -895,10 +895,10 @@ def main(argv: list[str] | None = None, *, _selected: bool = False) -> int:
 
     p_tool = subparsers.add_parser("tool", help="Execute a package tool in isolation")
     tool_actions = p_tool.add_subparsers(dest="action", required=True)
-    p_tool_run = tool_actions.add_parser("run", help="Run a console script from a named distribution")
+    p_tool_run = tool_actions.add_parser("run", help="Run an installed command from a named distribution")
     p_tool_run.add_argument("--index-url", default="https://pypi.org/simple/")
     p_tool_run.add_argument("distribution", help="Distribution name and optional version specifier")
-    p_tool_run.add_argument("target", help="Console script provided by the distribution")
+    p_tool_run.add_argument("target", help="Command provided by the distribution")
     p_tool_run.add_argument("args", nargs=argparse.REMAINDER, help="Arguments passed to the tool")
 
     # info

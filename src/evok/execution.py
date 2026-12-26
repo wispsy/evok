@@ -42,16 +42,20 @@ def check_target(target: str, *, module: bool = False) -> None:
         validate_windows_component(target)
 
 
+def installed_script(environment: Path, target: str) -> Path:
+    if os.name == "nt" and not target.lower().endswith(".exe"):
+        target += ".exe"
+    return scripts_path(environment) / target
+
+
 def run_installed_command(
     environment: Path, target: str, args: Sequence[str], *, module: bool = False,
 ) -> subprocess.CompletedProcess:
     """Launch a validated command from a leased environment."""
     scripts = scripts_path(environment)
-    if os.name == "nt" and not module and not target.lower().endswith(".exe"):
-        target += ".exe"
-    executable = python_path(environment) if module else scripts / target
+    executable = python_path(environment) if module else installed_script(environment, target)
     if not module and not (executable.is_file() and os.access(executable, os.X_OK)):
-        raise ValueError(f"Command {target!r} is unavailable in the locked environment")
+        raise ValueError(f"Command {executable.name!r} is unavailable in the locked environment")
     command = [str(executable)]
     if module:
         command.extend(("-E", "-m", target))
