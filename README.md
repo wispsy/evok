@@ -47,7 +47,7 @@ and source archives for these versions. To install from downloaded release
 wheels, pass both files to pip from the directory where you saved them.
 
 ```sh
-python -m pip install evok_build-0.2.1-py3-none-any.whl evok-0.9.1-py3-none-any.whl
+python -m pip install evok_build-0.2.1-py3-none-any.whl evok-0.10.0-py3-none-any.whl
 ev --version
 ```
 
@@ -70,7 +70,7 @@ with Python 3.11 or newer. The installer links `ev` and `evok` under
 `~/.local/bin`. Set `PYTHON` to select another interpreter.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/wispsy/evok/v0.9.1/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/wispsy/evok/v0.10.0/install.sh | sh
 ev --version
 ```
 
