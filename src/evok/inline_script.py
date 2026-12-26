@@ -3,26 +3,23 @@
 from __future__ import annotations
 
 import difflib
-import hashlib
 import io
 import json
 import re
-import sys
 import tempfile
 import tokenize
 import tomllib
 from collections.abc import Iterator
-from contextlib import ExitStack, contextmanager
-from dataclasses import asdict, dataclass
+from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
-from evok.cache import default_cache_dir
 from evok.filesystem import is_redirect
 from evok.install import InstallPlan
-from evok.lockfile import LOCK_NAME, Lockfile, locked_environment, plan_lock
+from evok.lockfile import Lockfile, plan_lock
 from evok.project_edit import DependencyEdit, edit_dependency_array
-from evok.project_files import project_mutex, replace_project_file
 from evok.resolver import Requirement
+from evok.standalone_env import standalone_environment
 from evok.targets import LockedTarget, ResolutionTarget, TargetContext
 
 _HEADER = r"# /// (?P<kind>[A-Za-z0-9-]+)"
@@ -187,27 +184,8 @@ def script_environment(
         index = lock.index_url
     else:
         index = _DEFAULT_INDEX if index_url is None else index_url
-    config = metadata.project_config()
-    inputs = (config, index, asdict(target), sys.executable)
-    if lock is not None:
-        inputs += (lock.to_json(),)
-    identity = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
-    # Leave room for venv and wheel paths on Windows. Validate the complete
-    # identity in the manifest before using the abbreviated directory name.
-    cache = default_cache_dir() / "scripts"
-    root = cache / identity[:24]
-    coordination = cache / ".locks" / root.name
-    coordination.mkdir(parents=True, exist_ok=True, mode=0o700)
-    pyproject = root / "pyproject.toml"
-    data = f"# Inline script cache identity: {identity}\n{config}".encode()
-    with ExitStack() as stack:
-        with project_mutex(coordination):
-            root.mkdir(exist_ok=True, mode=0o700)
-            if not pyproject.is_file():
-                replace_project_file(pyproject, data)
-            elif pyproject.read_bytes() != data:
-                raise ValueError(f"Cached inline script configuration differs at {pyproject}")
-            if lock is None and not (root / LOCK_NAME).is_file():
-                lock = plan_lock(root, index_url=index)
-            environment = stack.enter_context(locked_environment(root, update=lock))
+    with standalone_environment(
+        metadata.project_config(), index=index, target=target, lock=lock,
+        cache_name="scripts", identity_label="Inline script cache identity",
+    ) as environment:
         yield environment

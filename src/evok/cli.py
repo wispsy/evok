@@ -397,9 +397,14 @@ def cmd_exec(args: argparse.Namespace) -> int:
     from evok.resolver import ResolutionError
 
     try:
-        result = run_project_command(
-            args.target, args.args, project=args.project, module=args.module
-        )
+        if args.command == "tool":
+            from evok.tools import run_tool
+
+            result = run_tool(args.distribution, args.target, args.args, index_url=args.index_url)
+        else:
+            result = run_project_command(
+                args.target, args.args, project=args.project, module=args.module
+            )
     except (
         OSError,
         ResolutionError,
@@ -682,6 +687,9 @@ def _operation_interpreter(args: argparse.Namespace):
     from evok.project import Project, find_project
     from evok.workspace import Workspace
 
+    if args.command == "tool":
+        return select_interpreter(args.with_python, None, None)
+
     script = getattr(args, "script", None)
     if script is not None:
         path = Path(script).resolve()
@@ -885,19 +893,27 @@ def main(argv: list[str] | None = None, *, _selected: bool = False) -> int:
     p_exec.add_argument("target", help="Installed executable or Python module name")
     p_exec.add_argument("args", nargs=argparse.REMAINDER, help="Arguments passed to the tool")
 
+    p_tool = subparsers.add_parser("tool", help="Execute a package tool in isolation")
+    tool_actions = p_tool.add_subparsers(dest="action", required=True)
+    p_tool_run = tool_actions.add_parser("run", help="Run an installed command from a named distribution")
+    p_tool_run.add_argument("--index-url", default="https://pypi.org/simple/")
+    p_tool_run.add_argument("distribution", help="Distribution name and optional version specifier")
+    p_tool_run.add_argument("target", help="Command provided by the distribution")
+    p_tool_run.add_argument("args", nargs=argparse.REMAINDER, help="Arguments passed to the tool")
+
     # info
     subparsers.add_parser("info", help="Display runtime environment and filesystem capabilities")
 
     parser.add_argument(
         "--with-python",
-        help="Installed CPython version or executable for lock, install, sync, run or exec",
+        help="Installed CPython version or executable for lock, install, sync, run, exec or tool",
     )
     parsed = parser.parse_args(argv)
     if not parsed.command:
         parser.print_help()
         return 0
 
-    manages_python = parsed.command in {"lock", "install", "sync", "run", "exec"}
+    manages_python = parsed.command in {"lock", "install", "sync", "run", "exec", "tool"}
     foreign = parsed.command == "lock" and (
         any(getattr(parsed, option) is not None for option in (
             "python", "platform", "arch", "implementation", "platform_version",
@@ -906,7 +922,7 @@ def main(argv: list[str] | None = None, *, _selected: bool = False) -> int:
         or parsed.free_threaded or parsed.debug
     )
     if parsed.with_python is not None and (not manages_python or foreign):
-        parser.error("--with-python requires a local lock, install, sync, run or exec operation")
+        parser.error("--with-python requires a local lock, install, sync, run, exec or tool operation")
     if manages_python and not foreign and not _selected:
         import subprocess
 
@@ -936,6 +952,7 @@ def main(argv: list[str] | None = None, *, _selected: bool = False) -> int:
         "cache": cmd_cache,
         "run": cmd_run,
         "exec": cmd_exec,
+        "tool": cmd_exec,
         "info": cmd_info,
     }
 

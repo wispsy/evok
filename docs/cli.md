@@ -587,6 +587,24 @@ directory, input and output streams, and the arguments following its name.
 Evok removes inherited `PYTHONHOME` and `PYTHONPATH` and forwards the command's
 exit status. The requested executable must exist inside the locked environment.
 
+### `ev tool run [--index-url URL] <distribution> <command> [args...]`
+
+Run a command installed by the named distribution in a separate cached
+environment. Both console entry points and executables supplied by the
+wheel are supported. Use a plain package name, version requirement, or extras.
+
+```sh
+ev tool run 'ruff==0.17.6' ruff check src
+ev --with-python 3.12 tool run peaches peaches check src
+```
+
+The command runs in the caller's working directory with its arguments and
+exit status preserved. Evok uses the selected interpreter and index to
+resolve the tool on first use, then replays the exact cached lock on later
+runs of the same requirement. It does not consult the current project's
+lock or Python pin. A different requirement, interpreter, or index gets
+its own environment.
+
 ### `ev info`
 Display system details, Python runtime version, global cache path, and active reflink filesystem capability (`clonefile`, `ficlone`, or `hardlink`).
 
