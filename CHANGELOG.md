@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.12.0
+
+- Resolve wheels and source archives from HTML Simple indexes alongside JSON
+  listings. Verify advertised SHA-256 hashes and honor Python requirements,
+  yanked files, and wheel metadata links.
+- Authenticate private indexes with HTTP Basic credentials scoped to the
+  selected index URL.
+- Export locked remote wheels as hash-pinned requirements or a single-target
+  `pylock.toml` for installation with pip or uv.
+
 ## 0.11.0
 
 - Run package tools with `ev tool run`. Select the distribution, command,

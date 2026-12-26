@@ -1,6 +1,6 @@
 [project]
 name = "evok"
-version = "0.11.0"
+version = "0.12.0"
 description = "Programmable Python package management and builds"
 readme = "README.md"
 keywords = ["dependency-resolution", "package-manager", "python-packaging", "virtual-environment", "workspaces"]
