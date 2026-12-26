@@ -48,7 +48,8 @@ def _wheel_record(wheel: WheelFile) -> dict:
             "sha256": wheel.sha256,
             "metadata_sha256": wheel.metadata_sha256,
         }
-    record = {key: value for key, value in asdict(wheel).items() if key != "direct" or value}
+    record = {key: value for key, value in asdict(wheel).items()
+              if key not in {"direct", "index_url"} or value}
     if isinstance(wheel, SourceWheelFile) and isinstance(wheel.source, DirectoryBuildSource):
         del record["url"]
     return record
@@ -86,6 +87,13 @@ class Lockfile:
             for wheel in self.wheels
         ):
             version = 7
+        if any(wheel.index_url for wheel in self.wheels) or any(
+            editable.build and any(wheel.index_url for wheel in editable.build.build)
+            for editable in self.editables
+        ):
+            if not portable:
+                raise ValueError("Named indexes require a portable lock target")
+            version = 8
         return (
             json.dumps(
                 {
@@ -100,8 +108,11 @@ class Lockfile:
                     "wheels": [_wheel_record(wheel) for wheel in self.wheels],
                     **(
                         {"editables": [
-                            {key: value for key, value in asdict(editable).items()
-                             if key != "resolved_root" and value is not None}
+                            {
+                                **{key: value for key, value in asdict(editable).items()
+                                   if key not in {"resolved_root", "build"} and value is not None},
+                                **({"build": editable.build.record()} if editable.build else {}),
+                            }
                             for editable in self.editables
                         ]}
                         if self.editables
@@ -120,7 +131,7 @@ class Lockfile:
         if not isinstance(data, dict) or "version" not in data:
             raise ValueError("Invalid Evok lockfile structure")
         version = data.get("version")
-        if type(version) is not int or version not in (1, 2, 3, 4, 5, 6, 7):
+        if type(version) is not int or not 1 <= version <= 8:
             raise ValueError("Unsupported Evok lockfile version")
         keys = {"version", "project", "target", "index", "wheels"}
         if version >= 2 and "editables" in data:
@@ -169,6 +180,10 @@ class Lockfile:
                 fields.add("direct")
             if local_directory:
                 fields.remove("url")
+            if version >= 8 and "index_url" in item:
+                if local_path or local_directory or item.get("direct") is True:
+                    raise ValueError("Only indexed artifacts may record a named index URL")
+                fields.add("index_url")
             if set(item) != fields:
                 raise ValueError("Invalid wheel record in Evok lockfile")
             if any(
@@ -176,6 +191,8 @@ class Lockfile:
                 if field not in ("direct", "source", "build_requirements")
             ):
                 raise ValueError("Wheel records must declare both SHA256 hashes")
+            if "index_url" in fields and PyPISimpleClient(item["index_url"]).index_url != item["index_url"]:
+                raise ValueError("Invalid named index URL in Evok lockfile")
             if local_path:
                 source = LocalWheelSource(item["path"], item["sha256"])
                 if source.filename != item["filename"] or os.path.normpath(source.path) != source.path:
@@ -250,7 +267,10 @@ class Lockfile:
                 not isinstance(value, str) for key, value in item.items() if key != "build"
             ):
                 raise ValueError("Invalid editable project fields in Evok lockfile")
-            parsed = item | {"build": EditableBuildLock.read(item["build"])} if "build" in item else item
+            parsed = (
+                item | {"build": EditableBuildLock.read(item["build"], named=version >= 8)}
+                if "build" in item else item
+            )
             editable = EditableProject(**parsed)
             path = Path(editable.path)
             if (

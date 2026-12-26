@@ -9,6 +9,7 @@ import re
 import stat
 import tomllib
 import zipfile
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from functools import cached_property
 from pathlib import Path
@@ -68,6 +69,7 @@ class WheelFile:
     sha256: str
     metadata_sha256: str | None = None
     direct: bool = False
+    index_url: str | None = None
 
     def download(self, client: PyPISimpleClient) -> bytes:
         content = ArtifactCache().fetch(
@@ -279,6 +281,7 @@ class _SdistCandidate(Candidate):
     source: SdistFile
     client: PyPISimpleClient
     context: TargetContext
+    index_url: str | None = None
 
     @cached_property
     def _resolved(self) -> WheelCandidate:
@@ -289,6 +292,7 @@ class _SdistCandidate(Candidate):
         wheel = prepare_sdist(
             self.source, self.client, self.name, self.version, direct=self.direct_url is not None,
         )
+        wheel = replace(wheel, index_url=self.index_url)
         return WheelCandidate(
             self.name, self.version, direct_url=self.direct_url,
             wheel=wheel, _client=self.client, _context=self.context,
@@ -308,6 +312,8 @@ class PyPIProvider:
         context: TargetContext | None = None,
         locked_wheels: tuple[WheelFile, ...] | None = None,
         allow_new_wheels: bool = False,
+        indexes: Mapping[str, str] | None = None,
+        index_sources: Mapping[str, str] | None = None,
     ) -> None:
         self.client = PyPISimpleClient(index_url)
         self.context = context or TargetContext(ResolutionTarget.current())
@@ -315,6 +321,11 @@ class PyPIProvider:
         self._packages: dict[str, list[Candidate]] = {}
         self._direct: dict[tuple[str, str], Candidate] = {}
         self._allow_new_wheels = allow_new_wheels
+        self._indexes = {name: PyPISimpleClient(url) for name, url in (indexes or {}).items()}
+        self._index_sources = dict(index_sources or {})
+        for package, source in self._index_sources.items():
+            if source not in self._indexes:
+                raise ValueError(f"Unknown index {source!r} for {package}")
 
         self._locked: dict[str, WheelFile] | None = None
         if locked_wheels is not None:
@@ -351,11 +362,15 @@ class PyPIProvider:
         parsed = WheelName.parse(wheel.filename)
         if parsed is None or self.host.preference(parsed.tags) is None:
             return None
+        if name in self._index_sources:
+            expected = self._indexes[self._index_sources[name]].index_url
+            if (wheel.index_url or self.client.index_url) != expected:
+                raise CandidateUnavailable(f"Locked wheel for {name} comes from a different index")
         return WheelCandidate(
             name,
             BitPackedVersion(parsed.version),
             wheel=wheel,
-            _client=self.client,
+            _client=PyPISimpleClient(wheel.index_url) if wheel.index_url else self.client,
             _context=self.context,
             use_archive=True,
         )
@@ -422,11 +437,21 @@ class PyPIProvider:
     def _fetch_candidates(self, name: str) -> list[Candidate]:
         if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name):
             raise ValueError(f"Invalid package name: {name!r}")
-        try:
-            project = self.client.fetch_project_info(name)
-        except FileNotFoundError:
-            return []
-        project_url = urljoin(self.client.index_url, name + "/")
+        source = self._index_sources.get(name)
+        clients = (self._indexes[source],) if source else tuple(self._indexes.values())
+        for client in clients or (self.client,):
+            try:
+                project = client.fetch_project_info(name)
+            except FileNotFoundError:
+                continue
+            origin = client.index_url if self._indexes else None
+            return self._project_candidates(name, project, client, origin)
+        return []
+
+    def _project_candidates(
+        self, name: str, project: dict, client: PyPISimpleClient, origin: str | None,
+    ) -> list[Candidate]:
+        project_url = urljoin(client.index_url, name + "/")
         candidates = []
         for entry in project["files"]:
             if not isinstance(entry, dict):
@@ -447,7 +472,8 @@ class PyPIProvider:
                 source_url = urlsplit(urljoin(project_url, location))._replace(fragment="").geturl()
                 source = SdistFile(filename, source_url, source_digest)
                 candidate = _SdistCandidate(
-                    name, source_version, source=source, client=self.client, context=self.context,
+                    name, source_version, source=source, client=client, context=self.context,
+                    index_url=origin,
                 )
                 candidates.append((source_version, (), (), filename, candidate))
                 continue
@@ -468,9 +494,9 @@ class PyPIProvider:
                 continue
             url = urlsplit(urljoin(project_url, location))._replace(fragment="").geturl()
             metadata_hashes = entry.get("core-metadata", entry.get("dist-info-metadata"))
-            wheel = WheelFile(filename, url, digest, _sha256(metadata_hashes))
+            wheel = WheelFile(filename, url, digest, _sha256(metadata_hashes), index_url=origin)
             candidate = WheelCandidate(
-                name, version, wheel=wheel, _client=self.client, _context=self.context
+                name, version, wheel=wheel, _client=client, _context=self.context
             )
             candidates.append((version, preference, wheel_name.build, filename, candidate))
         # The index may list multiple wheels for a release. Keep the preferred build first.

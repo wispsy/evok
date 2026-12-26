@@ -51,6 +51,30 @@ Members need distinct distribution names, static versions, and their own
 dependencies before their dependents. Use `--build` to include local build
 requirements.
 
+### Named package indexes
+
+Set index names and JSON Simple API URLs in the project or workspace root.
+
+```toml
+[tool.evok.indexes]
+internal = "https://packages.example.org/simple/"
+public = "https://pypi.org/simple/"
+
+[tool.evok.sources]
+example-pkg = { index = "internal" }
+```
+
+The first listed index is searched first. For an unpinned package, Evok
+checks subsequent indexes only when the previous index returns 404.
+Names pinned in `tool.evok.sources` are resolved exclusively from the
+chosen index. Use `index = true` for an index dependency under the
+ordinary search policy. With no named indexes, the existing single-index
+selection and `--index-url` apply.
+
+The lock records the selected index URL, artifact URL, and hashes.
+`ev sync` replays the recorded artifacts after index ordering or URLs
+change. Run `ev lock` to resolve from the new configuration.
+
 ### Local wheel sources
 
 An ordinary dependency can select a local wheel by declaring its filename

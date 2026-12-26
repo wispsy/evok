@@ -1,5 +1,6 @@
 import json
 from dataclasses import replace
+from urllib.error import HTTPError
 
 import pytest
 
@@ -42,6 +43,96 @@ def test_lock_is_deterministic_and_sync_consumes_only_artifacts(wheel_index, tmp
     config.write_text(text.replace("example-pkg", "another"))
     assert main(["sync", str(tmp_path)]) == 1
     assert "stale" in capsys.readouterr().err
+
+
+@pytest.fixture
+def named_indexes(wheel_index, tmp_path, monkeypatch):
+    from evok.metadata import PyPISimpleClient
+
+    alternate = type(wheel_index)(tmp_path / "alternate")
+    alternate.url = "https://other.example.test/simple/"
+    original = PyPISimpleClient.__init__
+
+    def setup(client, url=wheel_index.url):
+        original(client, url)
+        if client.index_url == alternate.url:
+            client._opener.open = alternate.open
+
+    monkeypatch.setattr(PyPISimpleClient, "__init__", setup)
+    return wheel_index, alternate
+
+
+def test_named_indexes_pin_first_match_and_replay_original_artifacts(named_indexes, tmp_path):
+    first, second = named_indexes
+    old_wheel = first.add("shared", "1.0")
+    new_wheel = second.add("shared", "2.0")
+    fallback_wheel = second.add("fallback", "3.0")
+    config = tmp_path / "pyproject.toml"
+    project = """[project]
+name = "consumer"
+dependencies = ["shared", "fallback"]
+"""
+    config.write_text(project + f'[tool.evok.indexes]\nfirst = "{first.url}"\nsecond = "{second.url}"\n')
+    lock_path = tmp_path / LOCK_NAME
+    assert main(["lock", str(tmp_path)]) == 0
+    archive = lock_path.read_text()
+    records = {wheel.url: wheel.index_url for wheel in Lockfile.from_json(archive).wheels}
+    assert json.loads(archive)["version"] == 8
+    assert records == {old_wheel: first.url, fallback_wheel: second.url}
+    assert second.url + "shared/" not in second.requests
+    assert first.url + "fallback/" in first.requests
+
+    with config.open("a") as stream:
+        stream.write('[tool.evok.sources]\nshared = { index = "second" }\n')
+    assert main(["lock", str(tmp_path)]) == 0
+    archive = lock_path.read_text()
+    records = {wheel.url: wheel.index_url for wheel in Lockfile.from_json(archive).wheels}
+    assert records == {new_wheel: second.url, fallback_wheel: second.url}
+    assert Lockfile.from_json(archive).to_json() == archive
+
+    config.write_text(config.read_text().replace(second.url, "https://changed.example.test/simple/"))
+    first.requests.clear()
+    second.requests.clear()
+    assert main(["sync", str(tmp_path)]) == 0
+    assert not first.requests
+    assert set(second.requests) == {new_wheel, fallback_wheel}
+    assert lock_path.read_text() == archive
+
+
+def test_named_index_errors_never_fall_through_to_overlapping_package(
+    named_indexes, tmp_path, monkeypatch, capsys,
+):
+    first, second = named_indexes
+    second.add("shared", "2.0")
+    first.add("shared", "1.0", **{"requires-python": ">=99"})
+    config = tmp_path / "pyproject.toml"
+    body = (
+        '[project]\nname = "consumer"\ndependencies = ["shared"]\n'
+        f'[tool.evok.indexes]\nfirst = "{first.url}"\nsecond = "{second.url}"\n'
+    )
+    config.write_text(body)
+    args = ["lock", str(tmp_path)]
+    assert main(args) == 1
+    assert not second.requests
+    assert not (tmp_path / LOCK_NAME).exists()
+
+    first.files.clear()
+    config.write_text(body + '[tool.evok.sources]\nshared = { index = "first" }\n')
+    assert main(args) == 1
+    assert not second.requests
+
+    def unavailable(request, timeout):
+        raise HTTPError(request.full_url, 503, "Fixture unavailable", {}, None)
+
+    monkeypatch.setattr(first, "open", unavailable)
+    config.write_text(body)
+    assert main(args) == 1
+    assert "503" in capsys.readouterr().err
+    assert not second.requests
+
+    config.write_text(body + '[tool.evok.sources]\nshared = { index = "typo" }\n')
+    assert main(args) == 1
+    assert "Unknown index 'typo' for shared" in capsys.readouterr().err
 
 
 def test_sync_rejects_wrong_target_and_malformed_artifact(wheel_index, tmp_path, capsys):
