@@ -675,7 +675,38 @@ def cmd_info(args: argparse.Namespace) -> int:
     return 0
 
 
-def main(argv: list[str] | None = None) -> int:
+def _operation_interpreter(args: argparse.Namespace):
+    from evok.inline_script import read_script_metadata
+    from evok.interpreters import select_interpreter
+    from evok.lockfile import environment_root
+    from evok.project import Project, find_project
+    from evok.workspace import Workspace
+
+    script = getattr(args, "script", None)
+    if script is not None:
+        path = Path(script).resolve()
+        if not path.is_file():
+            return None
+        metadata = read_script_metadata(path)
+        if metadata is not None or args.command == "lock":
+            requires = metadata.requires_python if metadata is not None else None
+            return select_interpreter(args.with_python, path.parent, requires)
+        directory = path.parent
+    elif args.command == "exec":
+        directory = Path(args.project or ".").expanduser().resolve()
+    else:
+        root = environment_root(args.path)
+        project = Project.load(root)
+        return select_interpreter(args.with_python, root, project.metadata.requires_python)
+
+    workspace = Workspace.discover(directory)
+    project = workspace.root_project if workspace is not None else find_project(directory)
+    if project is not None:
+        return select_interpreter(args.with_python, project.root, project.metadata.requires_python)
+    return select_interpreter(args.with_python, directory, None)
+
+
+def main(argv: list[str] | None = None, *, _selected: bool = False) -> int:
     """Entry point for ev and evok CLI."""
     from evok import __version__
 
@@ -857,10 +888,37 @@ def main(argv: list[str] | None = None) -> int:
     # info
     subparsers.add_parser("info", help="Display runtime environment and filesystem capabilities")
 
+    parser.add_argument(
+        "--with-python",
+        help="Installed CPython version or executable for lock, install, sync, run or exec",
+    )
     parsed = parser.parse_args(argv)
     if not parsed.command:
         parser.print_help()
         return 0
+
+    manages_python = parsed.command in {"lock", "install", "sync", "run", "exec"}
+    foreign = parsed.command == "lock" and (
+        any(getattr(parsed, option) is not None for option in (
+            "python", "platform", "arch", "implementation", "platform_version",
+            "platform_release", "platform_build",
+        ))
+        or parsed.free_threaded or parsed.debug
+    )
+    if parsed.with_python is not None and (not manages_python or foreign):
+        parser.error("--with-python requires a local lock, install, sync, run or exec operation")
+    if manages_python and not foreign and not _selected:
+        import subprocess
+
+        from evok.interpreters import run_with_interpreter
+
+        try:
+            interpreter = _operation_interpreter(parsed)
+            if interpreter is not None:
+                return run_with_interpreter(interpreter, sys.argv[1:] if argv is None else argv)
+        except (OSError, TypeError, ValueError, subprocess.SubprocessError) as error:
+            print(f"Error: {error}", file=sys.stderr)
+            return 1
 
     commands = {
         "init": cmd_init,

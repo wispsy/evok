@@ -321,6 +321,22 @@ points, subprocess use and dynamic imports before removing a declaration.
 ev prune
 ```
 
+### Installed Python selection
+
+Place `--with-python 3.14` or `--with-python /path/to/python` before
+`lock`, `install`, `sync`, `run`, or `exec` to select installed CPython.
+With no explicit selection, Evok reads a single version from
+`.python-version` in the project or workspace root, or beside an inline
+script. Then it prefers its own interpreter when compatible. Otherwise it
+selects the newest compatible version discovered under absolute `PATH`
+entries. Versions may include a patch number.
+
+Evok checks `requires-python`, the interpreter implementation and
+architecture, and the executable path before starting the operation.
+An existing lock still has to match the chosen runtime. The
+`ev lock --python ... --platform ... --arch ...` flags describe a target
+for resolution, independent of installed interpreter selection.
+
 ### `ev add <requirements...>` and `ev remove <packages...>`
 
 Edit the static `[project].dependencies` array. Use `--project` to select a
