@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.10.0
+
+- Run standalone PEP 723 scripts with isolated dependencies. Create and replay
+  adjacent locks, and preview dependency additions and removals.
+- Select compatible installed CPython with `--with-python` or `.python-version`.
+- Resolve packages from ordered JSON Simple indexes and pin individual packages
+  to a named index. Locks with named index origins use schema 8 and require
+  Evok 0.10.0 or later. Evok continues to read earlier lock schemas.
+- Replay workspace and local wheel paths on Windows, including locks that
+  use native path separators.
+
 ## 0.9.1
 
 - Add isolated shell installation alongside pip and Homebrew.
