@@ -13,6 +13,8 @@ from venv import EnvBuilder
 
 from qualify import run
 
+REFERENCE_VERSION = "0.13.9"
+
 FIXTURE = """[build-system]
 requires = ["evok-build>=0.2.0,<0.3.0"]
 build-backend = "evok_build.backend"
@@ -39,35 +41,50 @@ data = { data = "assets" }
 """
 
 
-def compare_reference(project: Path, output: Path, outside: Path) -> None:
-    """Compare package payloads against the uv_build reference on the same inputs."""
+def wheel_payload(archive: zipfile.ZipFile) -> dict[str, bytes]:
+    return {
+        name: archive.read(name)
+        for name in archive.namelist()
+        if not name.endswith("/")
+        and (".dist-info/" not in name or ".dist-info/licenses/" in name)
+    }
+
+
+def reference_project(project: Path, outside: Path) -> Path:
     reference = outside / "reference"
     shutil.copytree(project, reference)
     pyproject = reference / "pyproject.toml"
     pyproject.write_text(
-        FIXTURE.replace('"evok-build>=0.2.0,<0.3.0"', '"uv_build>=0.13.6,<0.14.0"').replace(
-            '"evok_build.backend"', '"uv_build"'
-        ),
+        pyproject.read_text(encoding="utf-8")
+        .replace('"evok-build>=0.2.0,<0.3.0"', f'"uv_build=={REFERENCE_VERSION}"')
+        .replace('"evok_build.backend"', '"uv_build"'),
         encoding="utf-8",
     )
+    return reference
+
+
+def build_pair(project: Path, output: Path, options: list[str]) -> None:
+    """Build a wheel directly and from the sdist, then check the installed payload."""
+    run(["uv", "build", *options, "--sdist", "--wheel", "--out-dir", str(output)], project)
+    sdist, = output.glob("*.tar.gz")
+    direct, = output.glob("*.whl")
+    rebuilt = output / "rebuilt"
+    run(["uv", "build", *options, "--wheel", str(sdist), "--out-dir", str(rebuilt)], project)
+    with zipfile.ZipFile(direct) as original, zipfile.ZipFile(rebuilt / direct.name) as replay:
+        assert wheel_payload(original) == wheel_payload(replay), project
+
+
+def compare_reference(project: Path, output: Path, outside: Path) -> None:
+    """Compare package payloads against the pinned PEP 517 reference."""
+    reference = reference_project(project, outside)
     reference_output = outside / "reference-dist"
-    run(["uv", "build", "--out-dir", str(reference_output)], reference)
+    build_pair(reference, reference_output, ["--force-pep517"])
     suffix = "build_fixture-1.0-py3-none-any.whl"
     with (
         zipfile.ZipFile(output / suffix) as candidate,
         zipfile.ZipFile(reference_output / suffix) as baseline,
     ):
-        payloads = []
-        for archive in (candidate, baseline):
-            payloads.append(
-                {
-                    name: archive.read(name)
-                    for name in archive.namelist()
-                    if not name.endswith("/")
-                    and (".dist-info/" not in name or ".dist-info/licenses/" in name)
-                }
-            )
-        assert payloads[0] == payloads[1]
+        assert wheel_payload(candidate) == wheel_payload(baseline), project
         prefix = "build_fixture-1.0.dist-info/"
         parser = BytesParser()
         left, right = (
@@ -94,12 +111,81 @@ def compare_reference(project: Path, output: Path, outside: Path) -> None:
     assert sources[0] == sources[1]
 
 
+def qualify_layouts(outside: Path, options: list[str], *, reference: bool) -> None:
+    module_fixture = FIXTURE.partition("[project.scripts]")[0]
+    module_fixture = module_fixture.replace('license-files = ["LICENSES/*.txt"]\n', "")
+    module_fixture += """
+[tool.uv.build-backend]
+source-include = ["docs/**/*.md"]
+source-exclude = ["**/skip*.txt"]
+wheel-exclude = ["**/scratch"]
+"""
+    for folder in ("", "lib/python"):
+        case = outside / ("explicit" if folder else "flat")
+        project = case / "project"
+        package = project / folder / "build_fixture"
+        package.mkdir(parents=True)
+        (project / "pyproject.toml").write_text(
+            module_fixture + f'module-root = "{folder}"\n', encoding="utf-8"
+        )
+        for path, content in {
+            package / "__init__.py": "",
+            package / "data" / "skip-one.txt": "source exclusion",
+            package / "data" / "Skip-other.txt": "case-sensitive match",
+            package / "data" / "scratch" / "sub" / "keep.txt": "wheel exclusion",
+            package / "data" / "resource.txt": "included in both",
+            project / "docs" / "guide.md": "zero directories matched",
+            project / "docs" / "deep" / "chapter.md": "one directory matched",
+            project / "docs" / "deep" / "upper.MD": "case-sensitive include",
+        }.items():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+        output = case / "dist"
+        build_pair(project, output, options)
+        wheel, = output.glob("*.whl")
+        sdist, = output.glob("*.tar.gz")
+        with zipfile.ZipFile(wheel) as archive, tarfile.open(sdist) as source:
+            package_files = {
+                "build_fixture/__init__.py",
+                "build_fixture/data/Skip-other.txt",
+                "build_fixture/data/resource.txt",
+            }
+            assert wheel_payload(archive).keys() == package_files
+            assert {
+                entry.name.split("/", 1)[1] for entry in source if entry.isfile()
+            } == {
+                "pyproject.toml", "PKG-INFO", "docs/guide.md", "docs/deep/chapter.md",
+                *(
+                    (Path(folder) / name).as_posix()
+                    for name in (*package_files, "build_fixture/data/scratch/sub/keep.txt")
+                ),
+            }
+        if reference:
+            compare_reference(project, output, case)
+
+    invalid = outside / "invalid"
+    invalid.mkdir()
+    (invalid / "pyproject.toml").write_text(
+        module_fixture + 'module-root = "missing-root"\n', encoding="utf-8"
+    )
+    cases = [(invalid, options)]
+    if reference:
+        cases.append((reference_project(invalid, outside / "invalid-baseline"), ["--force-pep517"]))
+    for project, flags in cases:
+        result = subprocess.run(
+            ["uv", "build", *flags, "--wheel"],
+            cwd=project, capture_output=True, text=True, check=False, timeout=180,
+        )
+        assert result.returncode and "missing-root" in result.stderr, result.stderr
+
+
 def main():
     directory = Path(sys.argv[1]).resolve()
     wheels = list(directory.glob("*.whl"))
     sdists = list(directory.glob("*.tar.gz"))
     if len(wheels) != 1 or len(sdists) != 1:
         raise ValueError("Select one backend wheel and one backend sdist")
+    print(f"Comparing file payloads with uv_build {REFERENCE_VERSION}", flush=True)
     for artifact in (*wheels, *sdists):
         with tempfile.TemporaryDirectory(prefix="evok-build-installed-") as temporary:
             outside = Path(temporary)
@@ -140,21 +226,11 @@ def main():
                 path.parent.mkdir(parents=True)
                 path.write_text(content, encoding="utf-8")
             output = outside / "dist"
-            run(
-                [
-                    "uv",
-                    "build",
-                    "--offline",
-                    "--no-build-isolation",
-                    "--python",
-                    str(python),
-                    "--out-dir",
-                    str(output),
-                ],
-                project,
-            )
+            options = ["--offline", "--no-build-isolation", "--python", str(python)]
+            build_pair(project, output, options)
             if artifact == wheels[0]:
                 compare_reference(project, output, outside)
+            qualify_layouts(outside, options, reference=artifact == wheels[0])
             wheel = output / "build_fixture-1.0-py3-none-any.whl"
             with (
                 zipfile.ZipFile(wheel) as archive,

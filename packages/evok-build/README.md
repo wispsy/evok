@@ -72,11 +72,18 @@ data, console and GUI scripts, and reproducible archive metadata. Use
 type stubs, source and wheel file selection, and wheel data directories.
 Existing `[tool.uv.build-backend]` settings for these options also work.
 
-The installed-artifact qualification builds the same fixture with Evok Build
-and `uv_build`. It compares wheel payloads and selected metadata, checks the
-source-distribution manifest, and runs the installed console entry point after
-both regular and editable installs. Editable installs expose the configured
-module root, so changes to package metadata still require reinstalling.
+The installed-artifact qualification compares Evok Build with a pinned
+`uv_build` release through PEP 517. Fixtures cover `src`, explicitly flat
+and nested module roots, case-sensitive and recursive file selection, and
+rejection of a missing module root. For each layout it compares distribution
+payloads, including a wheel rebuilt from the sdist. For the namespace fixture,
+it also checks selected metadata and runs the console entry point after both
+regular and editable installs.
+
+Set `module-root = ""` explicitly for a portable flat configuration. Evok
+Build also falls back to the project root when `module-root` is omitted and
+there is no `src` directory. Editable installs expose the configured module
+root, so changes to package metadata still require reinstalling.
 
 The opt-in `evok_build.macos` API plans and builds an arm64 macOS application
 using Nuitka supplied by the application's build environment.
