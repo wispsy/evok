@@ -24,12 +24,16 @@ description = "Fixture exercising standard package metadata"
 requires-python = ">=3.11"
 authors = [{name = "Build Team", email = "team@example.com"}]
 keywords = ["fixture", "packaging"]
+license = "MIT"
+license-files = ["LICENSES/*.txt"]
 
 [project.scripts]
-build-fixture = "build_fixture:main"
+build-fixture = "fixtures.build_fixture:main"
 
 [tool.uv.build-backend]
+module-name = ["fixtures.build_fixture", "fixture_typing-stubs"]
 source-include = ["docs/**"]
+source-exclude = ["scratch.txt"]
 wheel-exclude = ["notes.txt"]
 data = { data = "assets" }
 """
@@ -59,7 +63,8 @@ def compare_reference(project: Path, output: Path, outside: Path) -> None:
                 {
                     name: archive.read(name)
                     for name in archive.namelist()
-                    if not name.endswith("/") and ".dist-info/" not in name
+                    if not name.endswith("/")
+                    and (".dist-info/" not in name or ".dist-info/licenses/" in name)
                 }
             )
         assert payloads[0] == payloads[1]
@@ -69,14 +74,23 @@ def compare_reference(project: Path, output: Path, outside: Path) -> None:
             parser.parsebytes(archive.read(prefix + "METADATA"))
             for archive in (candidate, baseline)
         )
-        for field in ("Name", "Version", "Summary", "Author-email", "Keywords"):
+        for field in (
+            "Name", "Version", "Summary", "Author-email", "Keywords", "Requires-Python",
+            "License-Expression", "License-File",
+        ):
             assert str(left[field]).replace(", ", ",") == str(right[field]).replace(", ", ",")
 
     sources = []
     for folder in (output, reference_output):
         with tarfile.open(folder / "build_fixture-1.0.tar.gz") as source:
-            names = {entry.name.split("/", 1)[1] for entry in source if entry.isfile()}
-            sources.append(names - {"pyproject.toml.orig"})
+            files = {}
+            for entry in source:
+                if not entry.isfile():
+                    continue
+                name = entry.name.split("/", 1)[1]
+                if name not in {"pyproject.toml", "pyproject.toml.orig", "PKG-INFO"}:
+                    files[name] = source.extractfile(entry).read()
+            sources.append(files)
     assert sources[0] == sources[1]
 
 
@@ -105,7 +119,7 @@ def main():
                 outside,
             )
             project = outside / "project"
-            package = project / "src" / "build_fixture"
+            package = project / "src" / "fixtures" / "build_fixture"
             package.mkdir(parents=True)
             (project / "pyproject.toml").write_text(FIXTURE, encoding="utf-8")
             (package / "__init__.py").write_text(
@@ -115,10 +129,16 @@ def main():
             )
             (package / "data.txt").write_text("fixture installed", encoding="utf-8")
             (package / "notes.txt").touch()
-            for relative in ("docs/guide.md", "assets/fixture-data.txt"):
+            (package / "scratch.txt").touch()
+            for relative, content in {
+                "docs/guide.md": "fixture guide",
+                "assets/fixture-data.txt": "fixture data",
+                "LICENSES/MIT.txt": "fixture license",
+                "src/fixture_typing-stubs/__init__.pyi": "def fixture() -> int: ...\n",
+            }.items():
                 path = project / relative
-                path.parent.mkdir()
-                path.write_text("fixture data", encoding="utf-8")
+                path.parent.mkdir(parents=True)
+                path.write_text(content, encoding="utf-8")
             output = outside / "dist"
             run(
                 [
@@ -142,7 +162,11 @@ def main():
             ):
                 timestamp = archive.getinfo("build_fixture-1.0.dist-info/RECORD").date_time
                 assert timestamp == (1980, 1, 1, 0, 0, 0), timestamp
-                assert "build_fixture-1.0/docs/guide.md" in source.getnames()
+                assert "fixtures/build_fixture/notes.txt" not in archive.namelist()
+                prefix = "build_fixture-1.0/"
+                assert prefix + "docs/guide.md" in source.getnames()
+                assert prefix + "src/fixtures/build_fixture/notes.txt" in source.getnames()
+                assert prefix + "src/fixtures/build_fixture/scratch.txt" not in source.getnames()
             offline = ["--no-index", "--find-links", str(directory), "--no-deps"]
             installable = wheel if artifact == wheels[0] else output / "build_fixture-1.0.tar.gz"
             run([*pip, "install", *offline, str(installable)], outside)
@@ -151,6 +175,18 @@ def main():
                 [str(command)], cwd=outside, check=True, capture_output=True, text=True, timeout=15
             )
             assert result.stdout.strip() == "fixture installed"
+            run(
+                [
+                    str(python), "-I", "-c",
+                    (
+                        "from importlib.metadata import distribution; "
+                        "dist = distribution('build-fixture'); "
+                        "assert dist.locate_file('fixture_typing-stubs/__init__.pyi').is_file(); "
+                        "assert dist.read_text('licenses/LICENSES/MIT.txt') == 'fixture license'"
+                    ),
+                ],
+                outside,
+            )
             run(
                 [
                     *pip,
