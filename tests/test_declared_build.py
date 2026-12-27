@@ -124,6 +124,7 @@ def build_sdist(sdist_directory, config_settings=None):
     )
     data = json.loads(receipt.read_text())
     assert data["backend"] == "fixture_backend"
+    assert data["backend_paths"] == ["backend"]
     assert data["cache"] == "disabled"
     assert data["config_keys"] == ["mode"]
     wheel, sdist = data["artifacts"]
@@ -133,10 +134,35 @@ def build_sdist(sdist_directory, config_settings=None):
         "build_bootstrap-1.0-py3-none-any.whl",
     ]
     assert [name for name, _ in sdist["requirements"]] == ["build_bootstrap-1.0-py3-none-any.whl"]
+    assert wheel["bootstrap_requirements"] == sdist["requirements"]
+    assert sdist["bootstrap_requirements"] == sdist["requirements"]
+    assert "source_files" not in wheel
+    files = dict(sdist["source_files"])
+    assert list(files) == sorted(files)
+    assert files["src/example/__init__.py"] == hashlib.sha256(
+        (project / "src/example/__init__.py").read_bytes()
+    ).hexdigest()
+    assert files["pyproject.toml"] == data["pyproject_sha256"]
     for artifact in data["artifacts"]:
         with (project / "dist" / artifact["filename"]).open("rb") as file:
             assert hashlib.file_digest(file, "sha256").hexdigest() == artifact["sha256"]
     assert str(tmp_path) not in receipt.read_text()
+
+
+def test_declared_build_rejects_a_changed_manifest(tmp_path, capfd):
+    _project(tmp_path, """
+from pathlib import Path
+from evok_build.backend import build_wheel, build_sdist as native_sdist
+
+def build_sdist(sdist_directory, config_settings=None):
+    archive = native_sdist(sdist_directory, config_settings)
+    with Path("pyproject.toml").open("a", encoding="utf-8") as stream:
+        stream.write("# changed during build\\n")
+    return archive
+""")
+    assert main(["build", str(tmp_path), "--backend", "declared"]) == 1
+    assert "Project manifest changed" in capfd.readouterr().err
+    assert not (tmp_path / "dist").exists()
 
 
 @pytest.mark.parametrize(

@@ -60,6 +60,8 @@ class DeclaredArtifact:
     input_sha256: str | None = None
     cache: str = "disabled"
     workspace_requirements: tuple[WorkspaceBuildRequirement, ...] = ()
+    bootstrap_requirements: tuple[tuple[str, str], ...] | None = None
+    source_files: tuple[tuple[str, str], ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -82,14 +84,20 @@ class BuildReceipt:
     platform: str
     config_keys: tuple[str, ...]
     artifacts: tuple[DeclaredArtifact, ...]
+    backend_paths: tuple[str, ...] | None = None
 
     def to_json(self) -> str:
         """Serialize a success receipt with portable artifact identities."""
         data = asdict(self)
+        if self.backend_paths is None:
+            del data["backend_paths"]
         for item in data["artifacts"]:
             item["filename"] = item.pop("path").name
             if not item["workspace_requirements"]:
                 del item["workspace_requirements"]
+            for key in ("bootstrap_requirements", "source_files"):
+                if item[key] is None:
+                    del item[key]
         cache = "enabled" if any(item.cache != "disabled" for item in self.artifacts) else "disabled"
         return (
             json.dumps(
@@ -294,7 +302,9 @@ def _output(directory: Path, name: object, suffix: str, *, is_directory: bool = 
     return path
 
 
-def _sdist_metadata(path: Path, *, stream: BinaryIO | None = None) -> bytes:
+def _sdist_metadata(
+    path: Path, *, stream: BinaryIO | None = None, source_files: dict[str, str] | None = None,
+) -> bytes:
     root = path.name.removesuffix(".tar.gz")
     with tarfile.open(path, "r:gz", fileobj=stream) as archive:
         paths = set()
@@ -307,9 +317,15 @@ def _sdist_metadata(path: Path, *, stream: BinaryIO | None = None) -> bytes:
                 or name.parts[0] != root
                 or name in paths
                 or not (member.isfile() or member.isdir())
+                or member.isfile() and len(name.parts) == 1
             ):
                 raise BuildError(f"Unsupported source distribution member: {member.name!r}")
             paths.add(name)
+            if source_files is not None and member.isfile():
+                with archive.extractfile(member) as contents:
+                    source_files[PurePosixPath(*name.parts[1:]).as_posix()] = hashlib.file_digest(
+                        contents, "sha256"
+                    ).hexdigest()
         metadata = archive.getmember(f"{root}/PKG-INFO")
         project = archive.getmember(f"{root}/pyproject.toml")
         if not metadata.isfile() or not project.isfile() or metadata.size > 4 * 1024 * 1024:
@@ -382,6 +398,7 @@ def _build(
     arguments["sdist_directory" if target == "sdist" else "wheel_directory"] = str(output)
     _, name = _hook(project, environment, state, backend_path, f"build_{target}", **arguments)
     path = _output(output, name, ".tar.gz" if target == "sdist" else ".whl")
+    source_files = None
     try:
         if target != "sdist":
             content = path.read_bytes()
@@ -390,7 +407,8 @@ def _build(
             if prepared is not None and raw_metadata != prepared:
                 raise BuildError("Wheel METADATA differs from prepared metadata")
         else:
-            raw_metadata = _sdist_metadata(path)
+            source_files = {}
+            raw_metadata = _sdist_metadata(path, source_files=source_files)
     except (KeyError, tarfile.TarError, zipfile.BadZipFile) as error:
         raise BuildError(f"Invalid {target} returned by the backend: {path.name}") from error
     metadata = parse_metadata_bytes(raw_metadata)
@@ -414,6 +432,8 @@ def _build(
         workspace_requirements=tuple(
             wheel.source for wheel in wheels if isinstance(wheel, _WorkspaceBuildWheel)
         ),
+        bootstrap_requirements=tuple((wheel.filename, wheel.sha256) for wheel in bootstrap_wheels),
+        source_files=tuple(sorted(source_files.items())) if source_files is not None else None,
     )
     return artifact, identity, bootstrap_wheels, wheels
 
@@ -476,6 +496,8 @@ def build_declared(
         )
         if identities[0] != identities[1]:
             raise BuildError("Wheel and source distribution declare different identities")
+        if hashlib.sha256((project.root / "pyproject.toml").read_bytes()).hexdigest() != configuration:
+            raise BuildError("Project manifest changed while building declared artifacts")
         destination.mkdir(parents=True, exist_ok=True)
         for artifact in artifacts:
             existing = destination / artifact.path.name
@@ -495,6 +517,7 @@ def build_declared(
         sysconfig.get_platform(),
         tuple(sorted(config_settings or {})),
         published,
+        tuple(path.relative_to(project.root).as_posix() for path in backend_path),
     )
 
 

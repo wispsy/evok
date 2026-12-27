@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.15.0
+
+- Select a unique compatible named lock entry with `--lock-target @host`.
+  Hosts outside the recorded selections and hosts matching multiple entries
+  receive explicit errors.
+- Verify a built wheel and source distribution locally with `ev publish --dry-run`
+  and report their selected endpoint, sizes, and SHA-256 digests.
+- Record declared-build bootstrap wheels, in-tree backend paths, and source
+  archive file digests. Reject changes to the project manifest during the build.
+
 ## 0.14.0
 
 - Resolve named Python and platform targets into one lockfile. Select an exact
