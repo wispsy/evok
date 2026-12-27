@@ -342,6 +342,8 @@ def cmd_run(args: argparse.Namespace) -> int:
     try:
         metadata = read_script_metadata(script_path)
         if metadata is not None:
+            if args.lock_target is not None:
+                raise ValueError("--lock-target requires a project lock")
             environment_context = script_environment(script_path, metadata, index_url=args.index_url)
         else:
             adjacent = script_lock_path(script_path)
@@ -353,7 +355,12 @@ def cmd_run(args: argparse.Namespace) -> int:
             project = (
                 workspace.root_project if workspace is not None else find_project(script_path.parent)
             )
-            environment_context = locked_environment(project.root) if project else None
+            if project is not None:
+                environment_context = locked_environment(project.root, lock_target=args.lock_target)
+            elif args.lock_target is not None:
+                raise ValueError("--lock-target requires a project lock")
+            else:
+                environment_context = None
         if environment_context is not None:
             with environment_context as (_, environment):
                 scripts = scripts_path(environment)
@@ -403,7 +410,8 @@ def cmd_exec(args: argparse.Namespace) -> int:
             result = run_tool(args.distribution, args.target, args.args, index_url=args.index_url)
         else:
             result = run_project_command(
-                args.target, args.args, project=args.project, module=args.module
+                args.target, args.args, project=args.project, module=args.module,
+                lock_target=args.lock_target,
             )
     except (
         OSError,
@@ -424,16 +432,18 @@ def cmd_install(args: argparse.Namespace) -> int:
     import subprocess
     import zipfile
 
-    from evok.lockfile import Lockfile, locked_environment, plan_lock, plan_sync
+    from evok.lockfile import locked_environment, plan_lock, plan_sync, select_lock
     from evok.resolver import ResolutionError
 
     try:
+        if args.command == "install" and args.lock_target is not None and args.locked_wheels is None:
+            raise ValueError("--lock-target on ev install requires --locked-wheels")
         update = (
             plan_lock(
                 args.path,
                 index_url=args.index_url,
                 groups=tuple(args.group),
-                snapshot=Lockfile.from_json(args.locked_wheels.read_text())
+                snapshot=select_lock(args.locked_wheels.read_text(encoding="utf-8"), args.lock_target)
                 if args.locked_wheels
                 else None,
             )
@@ -441,14 +451,18 @@ def cmd_install(args: argparse.Namespace) -> int:
             else None
         )
         if args.dry_run:
-            plan = plan_sync(args.path) if update is None else update.install_plan(args.path)
+            plan = (
+                plan_sync(args.path, lock_target=args.lock_target)
+                if update is None else update.install_plan(args.path)
+            )
             print(f"Would install {len(plan.wheels)} wheel(s) into {plan.environment}")
             for wheel in plan.wheels:
                 print(f"  {wheel.filename} sha256:{wheel.sha256}")
             for editable in plan.editables:
                 print(f"  {editable.name} (editable from {editable.path})")
         else:
-            with locked_environment(args.path, update=update) as (plan, environment):
+            lock_target = args.lock_target if update is None else None
+            with locked_environment(args.path, update=update, lock_target=lock_target) as (plan, environment):
                 location = environment if os.name == "nt" else plan.environment
                 message = (
                     f"Environment ready at {location} with {len(plan.wheels)} wheel(s)"
@@ -546,7 +560,7 @@ def cmd_export(args: argparse.Namespace) -> int:
     from evok.lock_export import export_lock
 
     try:
-        contents = export_lock(args.path, args.format)
+        contents = export_lock(args.path, args.format, lock_target=args.lock_target)
     except (OSError, TypeError, ValueError) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1
@@ -565,7 +579,7 @@ def cmd_environment(args: argparse.Namespace) -> int:
 
     try:
         if args.action == "verify":
-            print(f"Verified {verify_active_environment(args.project)}")
+            print(f"Verified {verify_active_environment(args.project, lock_target=args.lock_target)}")
             return 0
         store = ProjectEnvironments(environment_root(args.project))
         if args.action == "packages":
@@ -834,6 +848,7 @@ def main(argv: list[str] | None = None, *, _selected: bool = False) -> int:
         type=Path,
         help="Resolve external dependencies from an existing lock's wheels",
     )
+    p_install.add_argument("--lock-target", help="Named selection from --locked-wheels")
     p_install.add_argument(
         "--group", action="append", default=[], help="Include a dependency group"
     )
@@ -861,10 +876,12 @@ def main(argv: list[str] | None = None, *, _selected: bool = False) -> int:
     p_export = subparsers.add_parser("export", help="Export exact wheels from evok.lock")
     p_export.add_argument("path", nargs="?", default=".", help="Project directory")
     p_export.add_argument("--format", choices=("requirements", "pylock"), default="requirements")
+    p_export.add_argument("--lock-target", help="Named selection from a lock matrix")
 
     p_sync = subparsers.add_parser("sync", help="Install exact wheels from evok.lock")
     p_sync.add_argument("path", nargs="?", default=".", help="Project directory")
     p_sync.add_argument("--dry-run", action="store_true", help="Show locked wheels and hashes")
+    p_sync.add_argument("--lock-target", help="Named selection from a lock matrix")
 
     p_env = subparsers.add_parser("env", help="Inspect and manage project environments")
     env_actions = p_env.add_subparsers(dest="action", required=True)
@@ -879,6 +896,8 @@ def main(argv: list[str] | None = None, *, _selected: bool = False) -> int:
     ):
         action = env_actions.add_parser(name, help=help_text)
         action.add_argument("--project", default=".", help="Project directory")
+        if name == "verify":
+            action.add_argument("--lock-target", help="Named selection from a lock matrix")
         if name in {"inspect", "packages"}:
             action.add_argument("name", nargs="?", help="Environment name (default is active)")
         if name == "activate":
@@ -909,11 +928,13 @@ def main(argv: list[str] | None = None, *, _selected: bool = False) -> int:
     # run
     p_run = subparsers.add_parser("run", help="Run a script with its project or inline dependencies")
     p_run.add_argument("--index-url", help="Simple API index for inline script dependencies")
+    p_run.add_argument("--lock-target", help="Named selection from a lock matrix")
     p_run.add_argument("script", help="Python script to run")
     p_run.add_argument("args", nargs=argparse.REMAINDER, help="Arguments passed to script")
 
     p_exec = subparsers.add_parser("exec", help="Run a tool in the project's locked environment")
     p_exec.add_argument("--project", help="Directory from which to discover the project")
+    p_exec.add_argument("--lock-target", help="Named selection from a lock matrix")
     p_exec.add_argument("-m", "--module", action="store_true", help="Run a Python module")
     p_exec.add_argument("target", help="Installed executable or Python module name")
     p_exec.add_argument("args", nargs=argparse.REMAINDER, help="Arguments passed to the tool")
