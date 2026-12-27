@@ -623,25 +623,27 @@ def _write_lock(root: Path, lock: Lockfile | LockMatrix) -> Path:
     return path
 
 
-def plan_sync(project: Project | Path | str = ".") -> InstallPlan:
+def plan_sync(project: Project | Path | str = ".", *, lock_target: str | None = None) -> InstallPlan:
     """Turn a fresh lock into an install plan without contacting a package index."""
     root = environment_root(project)
     with project_mutex(root):
-        return _read_sync_plan(root)
+        return _read_sync_plan(root, lock_target)
 
 
-def _read_sync_plan(root: Path) -> InstallPlan:
+def _read_sync_plan(root: Path, lock_target: str | None) -> InstallPlan:
     transaction = root / ".evok" / _TRANSACTION
     if transaction.exists() or transaction.is_symlink():
         raise ValueError("Interrupted installation; run ev sync to recover it")
-    return _read_lock(root).install_plan(root)
+    return _read_lock(root, lock_target).install_plan(root)
 
 
-def verify_active_environment(project: Project | Path | str = ".") -> Path:
+def verify_active_environment(
+    project: Project | Path | str = ".", *, lock_target: str | None = None,
+) -> Path:
     """Return the active environment path after verifying it against the current lock."""
     store = ProjectEnvironments(environment_root(project))
     with project_mutex(store.root):
-        plan = _read_sync_plan(store.root)
+        plan = _read_sync_plan(store.root, lock_target)
         active = store.active()
         if active is None:
             raise ValueError("No active Evok environment; run ev sync")
@@ -653,12 +655,22 @@ def verify_active_environment(project: Project | Path | str = ".") -> Path:
         return active
 
 
-def _read_lock(root: Path) -> Lockfile:
+def select_lock(text: str, lock_target: str | None = None) -> Lockfile:
+    """Read the exact selection requested by a consumer of a lockfile."""
+    lock = read_lock_contents(text)
+    if isinstance(lock, LockMatrix):
+        return lock.select(lock_target)
+    if lock_target is not None:
+        raise ValueError("--lock-target requires a lock matrix")
+    return lock
+
+
+def _read_lock(root: Path, lock_target: str | None = None) -> Lockfile:
     try:
         text = (root / LOCK_NAME).read_text(encoding="utf-8")
     except FileNotFoundError as error:
         raise ValueError("evok.lock is missing; run ev lock") from error
-    return Lockfile.from_json(text)
+    return select_lock(text, lock_target)
 
 
 def _lock_bytes(path: Path) -> bytes | None:
@@ -730,14 +742,16 @@ def _recover_transaction(store: ProjectEnvironments) -> None:
 
 
 @contextmanager
-def locked_environment(project: Path | str, *, update: Lockfile | None = None):
+def locked_environment(
+    project: Path | str, *, update: Lockfile | None = None, lock_target: str | None = None,
+):
     """Prepare and retain the exact environment used while executing a locked plan."""
     store = ProjectEnvironments(environment_root(project))
     with ExitStack() as stack:
         with project_mutex(store.root):
             _recover_transaction(store)
             if update is None:
-                plan = _read_lock(store.root).install_plan(store.root)
+                plan = _read_lock(store.root, lock_target).install_plan(store.root)
             else:
                 plan = update.install_plan(Project.load(store.root))
             environment = _provision(plan, store)

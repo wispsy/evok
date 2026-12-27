@@ -510,7 +510,7 @@ ev sync --dry-run
 ev sync
 ```
 
-The lock records one resolution target. By default Evok uses the active
+By default the lock records one resolution target using the active
 interpreter and platform. To prepare a lock for another machine, name its
 Python version, OS, architecture, and wheel compatibility floor.
 
@@ -526,6 +526,39 @@ where a Python patch release affects dependency selection. Supply
 values. `ev sync` also checks the selected wheels against the actual host.
 Newer OS versions and Python patch releases can use the lock when the wheel
 tags, ABI, and recorded marker and Python compatibility checks still agree.
+
+Use `ev lock --targets targets.toml` to record several independent selections
+in one project lock. Each target name identifies a specific interpreter and
+platform. The manifest uses the fields below. It also accepts `implementation`,
+`free_threaded`, `debug`, `platform_release`, and `platform_build`. The
+implementation defaults to CPython.
+
+```toml
+[targets.linux]
+python = "3.14"
+platform = "linux"
+architecture = "x86_64"
+platform_version = "2.17"
+
+[targets.windows]
+python = "3.14"
+platform = "windows"
+architecture = "AMD64"
+```
+
+```bash
+ev lock --targets targets.toml
+ev sync --lock-target linux
+ev env verify --lock-target linux
+ev run --lock-target linux main.py
+ev export --lock-target windows --format pylock
+```
+
+Sync, run, exec, environment verification, and export require a target name
+when the lock contains multiple selections. Sync and execution verify the
+selected target against the running interpreter. Export can select a foreign
+target. `ev install --locked-wheels PATH --lock-target NAME` uses the named
+wheel selection as input to a fresh single-target project install.
 
 ### `ev env`
 

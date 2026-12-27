@@ -15,10 +15,10 @@ from evok.targets import LockedTarget
 from evok.wheel_tags import WheelName
 
 
-def export_lock(project: Path | str, format: str) -> str:
+def export_lock(project: Path | str, format: str, *, lock_target: str | None = None) -> str:
     """Read the current project lock and render a single wheel selection."""
     root = environment_root(project)
-    lock = _read_lock(root)
+    lock = _read_lock(root, lock_target)
     if lock.editables:
         raise ValueError("Lock export does not support editable projects")
     entries = []

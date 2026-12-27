@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.14.0
+
+- Resolve named Python and platform targets into one lockfile. Select an exact
+  target for sync, execution, environment verification, or export. Existing
+  single-target locks remain readable.
+
 ## 0.13.0
 
 - Lock Git dependencies from credential-free HTTPS or local repositories at
