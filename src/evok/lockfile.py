@@ -13,6 +13,7 @@ from pathlib import Path
 from evok.dependency_groups import group_requirements, normalize_groups
 from evok.editable_lock import EditableBuildLock
 from evok.environment_integrity import verify
+from evok.git_source import GitBuildSource, GitReference
 from evok.index import (
     DirectoryBuildSource,
     LocalDirectorySource,
@@ -94,6 +95,9 @@ class Lockfile:
             if not portable:
                 raise ValueError("Named indexes require a portable lock target")
             version = 8
+        if any(isinstance(wheel, SourceWheelFile) and isinstance(wheel.source, GitBuildSource)
+               for wheel in self.wheels):
+            version = 9
         return (
             json.dumps(
                 {
@@ -131,7 +135,7 @@ class Lockfile:
         if not isinstance(data, dict) or "version" not in data:
             raise ValueError("Invalid Evok lockfile structure")
         version = data.get("version")
-        if type(version) is not int or not 1 <= version <= 8:
+        if type(version) is not int or not 1 <= version <= 9:
             raise ValueError("Unsupported Evok lockfile version")
         keys = {"version", "project", "target", "index", "wheels"}
         if version >= 2 and "editables" in data:
@@ -171,6 +175,9 @@ class Lockfile:
             local_directory = (
                 version >= 7 and isinstance(item.get("source"), dict) and "path" in item["source"]
             )
+            git_source = (
+                version >= 9 and isinstance(item.get("source"), dict) and "commit" in item["source"]
+            )
             if version >= 6 and "source" in item:
                 fields.update(("source", "build_requirements"))
             local_path = version >= 4 and "path" in item
@@ -180,6 +187,8 @@ class Lockfile:
                 fields.add("direct")
             if local_directory:
                 fields.remove("url")
+            if git_source and (local_path or local_directory or item.get("direct") is not True):
+                raise ValueError("Invalid locked Git source record")
             if version >= 8 and "index_url" in item:
                 if local_path or local_directory or item.get("direct") is True:
                     raise ValueError("Only indexed artifacts may record a named index URL")
@@ -205,9 +214,14 @@ class Lockfile:
             elif "source" in fields:
                 source = item["source"]
                 requirements = item["build_requirements"]
+                source_fields = {"filename", "url", "sha256"}
+                if local_directory:
+                    source_fields = {"path", "sha256"}
+                elif git_source:
+                    source_fields = {"url", "commit", "sha256"}
                 if (
                     not isinstance(source, dict)
-                    or set(source) != ({"path", "sha256"} if local_directory else {"filename", "url", "sha256"})
+                    or set(source) != source_fields
                     or any(not isinstance(value, str) for value in source.values())
                     or not _DIGEST.fullmatch(source["sha256"])
                     or not isinstance(requirements, list)
@@ -226,9 +240,13 @@ class Lockfile:
                     item = item | {"url": ""}
                 else:
                     if source["url"] != item["url"]:
-                        raise ValueError("Locked source distribution URL differs from its wheel origin")
-                    _validate_index_url(item["url"])
-                    selected_source = SdistFile(**source)
+                        raise ValueError("Locked source URL differs from its wheel origin")
+                    if git_source:
+                        GitReference.parse(f"git+{source['url']}@{source['commit']}")
+                        selected_source = GitBuildSource(**source)
+                    else:
+                        _validate_index_url(item["url"])
+                        selected_source = SdistFile(**source)
                 wheel = SourceWheelFile(**(item | {
                     "source": selected_source,
                     "build_requirements": tuple(tuple(pair) for pair in requirements),

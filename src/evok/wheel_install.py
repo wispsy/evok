@@ -242,6 +242,7 @@ def plan_wheel_install(
     origin_sha256: str | None = None,
     editable_root: Path | None = None,
     directory_origin: bool = False,
+    git_commit: str | None = None,
 ) -> WheelInstallPlan:
     """Verify a wheel and describe each file placement before changing the environment."""
     name = WheelName.parse(filename)
@@ -261,6 +262,11 @@ def plan_wheel_install(
             raise ValueError("A wheel cannot have both archive and editable origins")
     if origin_sha256 is not None and (origin is None or not re.fullmatch(r"[a-f0-9]{64}", origin_sha256)):
         raise ValueError("An archive origin digest requires an origin URL and a SHA256")
+    if git_commit is not None and (
+        origin is None or directory_origin or origin_sha256 is not None
+        or location.scheme not in ("file", "https") or not re.fullmatch(r"[a-f0-9]{40}", git_commit)
+    ):
+        raise ValueError("A Git origin requires an HTTPS or file URL and a full commit ID")
     digest = hashlib.sha256(content).hexdigest()
     root = Path(environment).resolve()
     schemes = _schemes(root, name)
@@ -328,7 +334,9 @@ def plan_wheel_install(
         files.extend(_entry_scripts(archive, dist_info, schemes, root))
         files.append(WheelInstallFile(library / dist_info / "INSTALLER", None, generated=b"evok\n"))
         provenance = None
-        if origin is not None:
+        if git_commit is not None:
+            provenance = {"url": origin, "vcs_info": {"vcs": "git", "commit_id": git_commit}}
+        elif origin is not None:
             provenance = (
                 {"url": origin, "dir_info": {}} if directory_origin
                 else {"url": origin, "archive_info": {"hashes": {"sha256": origin_sha256 or digest}}}

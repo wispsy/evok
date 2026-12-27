@@ -34,6 +34,17 @@ class GitReference:
         return cls(url, commit)
 
 
+@dataclass(frozen=True)
+class GitBuildSource:
+    url: str
+    commit: str
+    sha256: str
+
+    @property
+    def reference(self) -> GitReference:
+        return GitReference(self.url, self.commit)
+
+
 def archive_commit(reference: GitReference, state: Path, *, limit: int) -> bytes:
     """Fetch into an isolated repository without checking out or running the source."""
     repository = state / "git"

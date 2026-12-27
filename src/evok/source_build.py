@@ -18,6 +18,7 @@ from pathlib import Path, PurePosixPath
 from evok.artifact_cache import ArtifactCache
 from evok.declared_build import BuildError, _build, _load_backend, _WorkspaceBuilds
 from evok.filesystem import open_regular, validate_windows_component, walk_paths
+from evok.git_source import GitBuildSource, GitReference, archive_commit
 from evok.index import (
     DirectoryBuildSource,
     LocalDirectorySource,
@@ -86,7 +87,9 @@ def verify_directory(
     return replace(wheel, url=directory.as_uri())
 
 
-def _cached_wheel(artifact, source: SdistFile | DirectoryBuildSource, url: str, direct: bool, client):
+def _cached_wheel(
+    artifact, source: SdistFile | DirectoryBuildSource | GitBuildSource, url: str, direct: bool, client,
+):
     data = artifact.path.read_bytes()
     digest = hashlib.sha256(_wheel_metadata(data)).hexdigest()
     wheel = SourceWheelFile(
@@ -152,7 +155,7 @@ def _archive_members(archive):
             )
 
 
-def _extract(content: bytes, filename: str, destination: Path) -> Path:
+def _extract(content: bytes, filename: str, destination: Path, *, source_archive: bool = True) -> Path:
     is_zip = filename.endswith(".zip")
     root = filename[:-4] if is_zip else filename.removesuffix(".tar.gz")
     members = set()
@@ -190,10 +193,33 @@ def _extract(content: bytes, filename: str, destination: Path) -> Path:
     except (tarfile.TarError, zipfile.BadZipFile, zlib.error, OSError, NotImplementedError) as error:
         raise BuildError(f"Cannot safely extract source distribution {filename}: {error}") from error
     project = destination / root
-    for required in ("PKG-INFO", "pyproject.toml"):
+    for required in (("PKG-INFO", "pyproject.toml") if source_archive else ("pyproject.toml",)):
         if not (project / required).is_file():
             raise BuildError(f"Source distribution {filename} lacks {required}")
     return project
+
+
+def prepare_git(reference: GitReference, client: PyPISimpleClient, name: str) -> SourceWheelFile:
+    chain = _ACTIVE_SOURCES.get()
+    if name in chain:
+        raise BuildError(f"Git source build dependency cycle: {' -> '.join((*chain, name))}")
+    token = _ACTIVE_SOURCES.set((*chain, name))
+    try:
+        with tempfile.TemporaryDirectory(prefix="evok-git-source-") as temporary:
+            state = Path(temporary).resolve()
+            content = archive_commit(reference, state, limit=_ARCHIVE_LIMIT)
+            directory = _extract(content, "source.tar.gz", state / "unpacked", source_archive=False)
+            project, _, backend_path = _load_backend(directory)
+            artifact, identity, _, _ = _build(
+                project, state / "build", client.index_url, backend_path, "wheel", None,
+                _WorkspaceBuilds(project, state / "workspace", client.index_url), (name,),
+            )
+            if identity[0] != name:
+                raise BuildError(f"Git source metadata does not identify {name}")
+            source = GitBuildSource(reference.url, reference.commit, hashlib.sha256(content).hexdigest())
+            return _cached_wheel(artifact, source, reference.url, True, client)
+    finally:
+        _ACTIVE_SOURCES.reset(token)
 
 
 def prepare_sdist(

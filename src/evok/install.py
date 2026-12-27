@@ -16,6 +16,7 @@ from pathlib import Path
 from evok.dependency_groups import group_requirements, project_requirements
 from evok.editable_lock import EditableBuildLock, editable_configuration
 from evok.environment_integrity import snapshot, verify
+from evok.git_source import GitBuildSource
 from evok.index import (
     DirectoryBuildSource,
     LocalDirectorySource,
@@ -375,6 +376,13 @@ class InstallPlan:
         )
         if direct_archives:
             inputs["direct_archives"] = direct_archives
+        git_sources = sorted(
+            (wheel.filename, wheel.source.commit, wheel.source.sha256)
+            for wheel in self.wheels
+            if isinstance(wheel, SourceWheelFile) and isinstance(wheel.source, GitBuildSource)
+        )
+        if git_sources:
+            inputs["git_sources"] = git_sources
         if self.editables:
             inputs["editables"] = [
                 (item.name, item.path, item.sha256) if item.build is None
@@ -480,6 +488,7 @@ def _provision(plan: InstallPlan, store: ProjectEnvironments) -> Path:
                 environment, wheel.filename, content, origin=wheel.url if wheel.direct else None,
                 origin_sha256=source.sha256 if wheel.direct and isinstance(source, SdistFile) else None,
                 directory_origin=directory,
+                git_commit=source.commit if isinstance(source, GitBuildSource) else None,
             )
             execute_wheel_install(install, content)
             records.append(install.record)
