@@ -7,7 +7,16 @@ from urllib.error import HTTPError
 import pytest
 
 from evok.cli import main
-from evok.lockfile import LOCK_NAME, Lockfile, LockMatrix, plan_lock, plan_sync, read_lock_contents
+from evok.lockfile import (
+    LOCK_NAME,
+    Lockfile,
+    LockMatrix,
+    plan_lock,
+    plan_lock_matrix,
+    plan_sync,
+    read_lock_contents,
+    write_lock,
+)
 from evok.markers import marker_environment
 from evok.project_env import ProjectEnvironments
 from evok.targets import ResolutionTarget
@@ -316,6 +325,83 @@ def test_lock_matrix_preserves_exact_named_snapshots(tmp_path, wheel_index):
         LockMatrix((("native", first), ("native", second)))
     with pytest.raises(ValueError, match="Duplicate field"):
         read_lock_contents(matrix.to_json().replace('"native":', '"linux":'))
+
+
+def test_lock_resolves_explicit_target_manifest_atomically(tmp_path, wheel_index, capsys):
+    (tmp_path / "pyproject.toml").write_text(
+        "[project]\nname='consumer'\ndependencies=["
+        "'example==1; sys_platform == \"linux\"',"
+        "'example==2; sys_platform == \"win32\"']\n", encoding="utf-8",
+    )
+    for version in ("1", "2"):
+        wheel_index.add("example", version)
+    manifest = tmp_path / "targets.toml"
+    linux = "[targets.linux]\npython='3.12'\nplatform='linux'\narchitecture='x86_64'\n"
+    windows = "[targets.windows]\npython='3.14'\nplatform='windows'\narchitecture='AMD64'\n"
+    manifest.write_text(windows + linux, encoding="utf-8")
+    args = ["lock", str(tmp_path), "--targets", str(manifest), "--index-url", wheel_index.url]
+    path = tmp_path / LOCK_NAME
+    assert main([*args, "--dry-run"]) == 0
+    planned = capsys.readouterr().out
+    assert not path.exists()
+    manifest.write_text(linux + windows, encoding="utf-8")
+    assert main(args) == 0
+    assert path.read_text(encoding="utf-8") == planned
+    matrix = read_lock_contents(planned)
+    assert isinstance(matrix, LockMatrix)
+    assert [lock.wheels[0].filename for _, lock in matrix.targets] == [
+        "example-1-py3-none-any.whl", "example-2-py3-none-any.whl",
+    ]
+    manifest.write_text(linux + windows.replace("'3.14'", "'invalid'"), encoding="utf-8")
+    assert main(args) == 1
+    assert "Invalid lock target 'windows'" in capsys.readouterr().err
+    assert path.read_text(encoding="utf-8") == planned
+
+
+def test_matrix_replay_requires_explicit_compatible_target(tmp_path, wheel_index, capfd):
+    host = ResolutionTarget.current()
+    other = replace(host, python="3.11" if host.tags.minor != 11 else "3.12")
+    (tmp_path / "pyproject.toml").write_text(
+        "[project]\nname='consumer'\ndependencies=["
+        f"'example==1; python_version == \"3.{host.tags.minor}\"',"
+        f"'example==2; python_version == \"3.{other.tags.minor}\"']\n", encoding="utf-8",
+    )
+    local_url = wheel_index.add("example", "1.0")
+    other_url = wheel_index.add("example", "2.0")
+    lock = plan_lock_matrix(tmp_path, {"local": host, "other": other}, index_url=wheel_index.url)
+    path = write_lock(tmp_path, lock)
+    before = path.read_bytes()
+    wheel_index.requests.clear()
+    wheel_index.files.clear()
+    sync = ["sync", str(tmp_path)]
+    store = ProjectEnvironments(tmp_path)
+
+    for selection, error in (
+        ([], "Select a lock target"),
+        (["--lock-target", "missing"], "Unknown lock target"),
+        (["--lock-target", "other"], "different interpreter or platform"),
+    ):
+        assert main([*sync, *selection]) == 1
+        assert error in capfd.readouterr().err
+        assert store.active() is None
+        assert not wheel_index.requests
+
+    assert main([*sync, "--lock-target", "local", "--dry-run"]) == 0
+    assert "example-1.0" in capfd.readouterr().out
+    assert not wheel_index.requests
+    assert main([*sync, "--lock-target", "local"]) == 0
+    assert store.active() is not None
+    assert wheel_index.requests == [local_url]
+    assert path.read_bytes() == before
+    assert main(["env", "verify", "--project", str(tmp_path), "--lock-target", "local"]) == 0
+    capfd.readouterr()
+    assert main(["export", str(tmp_path), "--lock-target", "other"]) == 0
+    assert other_url in capfd.readouterr().out
+    script = tmp_path / "example_command.py"
+    script.write_text("from importlib.metadata import version\nprint(version('example'))\n", encoding="utf-8")
+    assert main(["run", "--lock-target", "local", str(script)]) == 0
+    assert capfd.readouterr().out.strip() == "1.0"
+    assert wheel_index.requests == [local_url]
 
 
 def test_foreign_target_locks_linux_wheel_and_marker_dependencies(wheel_index, tmp_path):
