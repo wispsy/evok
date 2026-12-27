@@ -1,3 +1,4 @@
+import hashlib
 import json
 import shutil
 import subprocess
@@ -135,6 +136,17 @@ build_sdist(output)
 
     with (vendored / "backend.py").open("a", encoding="utf-8") as backend:
         backend.write("\n# Different declared source\n")
+    assert main(args) == 0
+    assert [item["cache"] for item in json.loads(receipt.read_bytes())["artifacts"]] == [
+        "disabled", "disabled",
+    ]
+
+    shutil.rmtree(vendored / "__pycache__", ignore_errors=True)
+    unqualified = tuple(
+        (path.name, hashlib.sha256(path.read_bytes()).hexdigest())
+        for path in sorted(vendored.glob("*.py"))
+    )
+    monkeypatch.setattr("evok.build_cache._backend_fingerprint", lambda: unqualified)
     assert main(args) == 0
     assert [item["cache"] for item in json.loads(receipt.read_bytes())["artifacts"]] == [
         "disabled", "disabled",

@@ -282,8 +282,8 @@ paths and their SHA-256 digests. Config keys are recorded without their
 values.
 
 Use `--backend declared --cache` to reuse verified wheel and sdist artifacts
-when the project declares a source-only copy of the installed Evok Build
-backend. The copy must contain exactly the same Python files, with no build
+when the project declares a source-only copy of the qualified Evok Build
+0.2.2 backend. Its Python files must match the installed implementation, with no build
 requirements, Evok workspace or source settings, or hook configuration.
 Evok uses its equivalent native build path for this case. The cache keys
 cover the selected project files, backend files, interpreter, platform,

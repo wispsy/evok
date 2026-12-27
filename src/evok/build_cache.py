@@ -30,6 +30,9 @@ from evok.project import Project
 from evok.project_files import project_mutex, replace_project_file
 from evok.wheel_install import plan_wheel_install
 
+# Source inventory of the independently qualified Evok Build 0.2.2 backend.
+_QUALIFIED_DECLARED_BACKEND = "986e9fb14ad130ea871b60012a0f484ba6d9d0319966369db2138aeda2a905db"
+
 
 def _digest(path: Path) -> str:
     with path.open("rb") as stream:
@@ -121,6 +124,9 @@ def _stage(
 
 def _matching_backend(path: Path, fingerprint: tuple[tuple[str, str], ...]) -> bool:
     """Identify a source-only copy of the installed Evok Build implementation."""
+    inventory = json.dumps(fingerprint, separators=(",", ":")).encode()
+    if hashlib.sha256(inventory).hexdigest() != _QUALIFIED_DECLARED_BACKEND:
+        return False
     package = path / "evok_build"
     if is_redirect(package) or not package.is_dir() or set(path.iterdir()) != {package}:
         return False
