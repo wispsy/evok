@@ -16,6 +16,7 @@ import venv
 import zipfile
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path, PurePosixPath
+from typing import BinaryIO
 
 from evok.editable_lock import EditableBuildLock
 from evok.environment_integrity import RECEIPT_NAME
@@ -293,9 +294,9 @@ def _output(directory: Path, name: object, suffix: str, *, is_directory: bool = 
     return path
 
 
-def _sdist_metadata(path: Path) -> bytes:
+def _sdist_metadata(path: Path, *, stream: BinaryIO | None = None) -> bytes:
     root = path.name.removesuffix(".tar.gz")
-    with tarfile.open(path, "r:gz") as archive:
+    with tarfile.open(path, "r:gz", fileobj=stream) as archive:
         paths = set()
         for member in archive:
             name = PurePosixPath(member.name)
@@ -313,8 +314,8 @@ def _sdist_metadata(path: Path) -> bytes:
         project = archive.getmember(f"{root}/pyproject.toml")
         if not metadata.isfile() or not project.isfile() or metadata.size > 4 * 1024 * 1024:
             raise BuildError("Invalid metadata in source distribution")
-        with archive.extractfile(metadata) as stream:
-            return stream.read()
+        with archive.extractfile(metadata) as contents:
+            return contents.read()
 
 
 def _build(
