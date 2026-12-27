@@ -1,4 +1,4 @@
-"""Record and consume exact dependency selections for one interpreter target."""
+"""Record and consume exact dependency selections for interpreter targets."""
 
 from __future__ import annotations
 
@@ -39,6 +39,8 @@ from evok.workspace import Workspace
 LOCK_NAME = "evok.lock"
 _TRANSACTION = ".evok-install-transaction.json"
 _DIGEST = re.compile(r"[0-9a-f]{64}")
+_TARGET_NAME = re.compile(r"[a-z0-9][a-z0-9_-]*")
+_MATRIX_VERSION = 10
 
 
 def _wheel_record(wheel: WheelFile) -> dict:
@@ -131,7 +133,10 @@ class Lockfile:
 
     @classmethod
     def from_json(cls, text: str) -> Lockfile:
-        data = json.loads(text)
+        return cls._from_record(json.loads(text))
+
+    @classmethod
+    def _from_record(cls, data: object) -> Lockfile:
         if not isinstance(data, dict) or "version" not in data:
             raise ValueError("Invalid Evok lockfile structure")
         version = data.get("version")
@@ -423,6 +428,68 @@ class Lockfile:
                 wheel = verify_directory(wheel, inputs.directory_sources[name], root, name)
             selected.append(wheel)
         return InstallPlan(root, self.index_url, Path(sys.executable), tuple(selected), inputs.editables)
+
+
+@dataclass(frozen=True)
+class LockMatrix:
+    """Named exact selections for explicitly declared interpreter targets."""
+
+    targets: tuple[tuple[str, Lockfile], ...]
+
+    def __post_init__(self) -> None:
+        names = [name for name, _ in self.targets]
+        if len(names) < 2 or len(names) != len(set(names)):
+            raise ValueError("A lock matrix requires at least two distinct target names")
+        if any(not _TARGET_NAME.fullmatch(name) for name in names):
+            raise ValueError("Invalid lock target name")
+        if any(not isinstance(lock.target, LockedTarget) for _, lock in self.targets):
+            raise ValueError("A lock matrix requires explicit resolution targets")
+        settings = {(lock.requires_python, lock.groups, lock.index_url) for _, lock in self.targets}
+        if len(settings) != 1:
+            raise ValueError("Lock targets must share Python requirements, groups, and index")
+        object.__setattr__(self, "targets", tuple(sorted(self.targets)))
+
+    def to_json(self) -> str:
+        data = {
+            "version": _MATRIX_VERSION,
+            "targets": {name: json.loads(lock.to_json()) for name, lock in self.targets},
+        }
+        return json.dumps(data, indent=2, sort_keys=True) + "\n"
+
+    @classmethod
+    def _from_record(cls, data: dict) -> LockMatrix:
+        if set(data) != {"version", "targets"} or not isinstance(data["targets"], dict):
+            raise ValueError("Invalid Evok lock matrix structure")
+        return cls(tuple(
+            (name, Lockfile._from_record(record)) for name, record in data["targets"].items()
+        ))
+
+    def select(self, name: str | None) -> Lockfile:
+        """Require a name even if a single entry matches the current host."""
+        choices = dict(self.targets)
+        if name not in choices:
+            available = ", ".join(choices)
+            if name is None:
+                raise ValueError(f"Select a lock target with --lock-target ({available})")
+            raise ValueError(f"Unknown lock target {name!r}; available targets: {available}")
+        return choices[name]
+
+
+def read_lock_contents(text: str) -> Lockfile | LockMatrix:
+    """Read a single-target lock or a named lock matrix."""
+    data = json.loads(text)
+    if isinstance(data, dict) and type(data.get("version")) is int and data["version"] == _MATRIX_VERSION:
+        return LockMatrix._from_record(json.loads(text, object_pairs_hook=_unique_keys))
+    return Lockfile._from_record(data)
+
+
+def _unique_keys(pairs: list[tuple[str, object]]) -> dict:
+    record = {}
+    for key, value in pairs:
+        if key in record:
+            raise ValueError(f"Duplicate field in Evok lock matrix: {key!r}")
+        record[key] = value
+    return record
 
 
 def _valid_local_path(path: str) -> bool:

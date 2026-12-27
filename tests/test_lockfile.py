@@ -7,7 +7,7 @@ from urllib.error import HTTPError
 import pytest
 
 from evok.cli import main
-from evok.lockfile import LOCK_NAME, Lockfile, plan_lock, plan_sync
+from evok.lockfile import LOCK_NAME, Lockfile, LockMatrix, plan_lock, plan_sync, read_lock_contents
 from evok.markers import marker_environment
 from evok.project_env import ProjectEnvironments
 from evok.targets import ResolutionTarget
@@ -294,6 +294,28 @@ cycle = [{include-group = "cycle"}]
     config.write_text(text.replace('"example-pkg"', '"example-pkg>=2"'))
     assert main(["sync", str(tmp_path), "--dry-run"]) == 1
     assert "stale" in capsys.readouterr().err
+
+
+def test_lock_matrix_preserves_exact_named_snapshots(tmp_path, wheel_index):
+    (tmp_path / "pyproject.toml").write_text('[project]\nname="consumer"\n', encoding="utf-8")
+    first = plan_lock(tmp_path, index_url=wheel_index.url)
+    second = plan_lock(
+        tmp_path, index_url=wheel_index.url, target=ResolutionTarget("3.14", "cpython", "linux", "x86_64")
+    )
+    matrix = LockMatrix((("native", first), ("linux", second)))
+
+    assert read_lock_contents(first.to_json()) == first
+    assert read_lock_contents(matrix.to_json()) == matrix
+    assert matrix.to_json() == LockMatrix((("linux", second), ("native", first))).to_json()
+    assert matrix.select("native") == first
+    with pytest.raises(ValueError, match="Select a lock target"):
+        matrix.select(None)
+    with pytest.raises(ValueError, match="Unknown lock target"):
+        matrix.select("other")
+    with pytest.raises(ValueError, match="distinct target names"):
+        LockMatrix((("native", first), ("native", second)))
+    with pytest.raises(ValueError, match="Duplicate field"):
+        read_lock_contents(matrix.to_json().replace('"native":', '"linux":'))
 
 
 def test_foreign_target_locks_linux_wheel_and_marker_dependencies(wheel_index, tmp_path):
