@@ -33,7 +33,7 @@ from evok.project import Project
 from evok.project_env import _ENV_NAME, ProjectEnvironments, environment_lease
 from evok.project_files import project_mutex, replace_project_file
 from evok.resolver import Requirement, canonical_name
-from evok.targets import LockedTarget, ResolutionTarget, TargetContext
+from evok.targets import LockedTarget, ResolutionTarget, TargetContext, TargetMismatch
 from evok.wheel_tags import HostTags, WheelName
 from evok.workspace import Workspace
 
@@ -379,7 +379,22 @@ class Lockfile:
         if isinstance(self.target, LockedTarget):
             self.target.check_host()
         elif dict(self.target) != marker_environment():
-            raise ValueError("evok.lock targets a different interpreter or platform; run ev lock")
+            raise TargetMismatch("evok.lock targets a different interpreter or platform; run ev lock")
+
+    def _host_wheel_names(self) -> tuple[WheelName, ...]:
+        self._check_host()
+        host = HostTags.current()
+        filenames = []
+        for wheel in self.wheels:
+            filename = WheelName.parse(wheel.filename)
+            if filename is None:
+                raise ValueError(f"Invalid locked wheel filename: {wheel.filename}")
+            if host.preference(filename.tags) is None:
+                raise TargetMismatch(
+                    f"Locked wheel is incompatible with this interpreter: {wheel.filename}"
+                )
+            filenames.append(filename)
+        return tuple(filenames)
 
     def _matches_requirements(self, inputs: InstallInputs) -> bool:
         if self.dependencies == inputs.requirements:
@@ -408,15 +423,8 @@ class Lockfile:
         if not isinstance(project, Project):
             project = Project.load(root)
         inputs = self._check_project(project)
-        self._check_host()
-        host = HostTags.current()
         selected = []
-        for wheel in self.wheels:
-            filename = WheelName.parse(wheel.filename)
-            if filename is None or host.preference(filename.tags) is None:
-                raise ValueError(
-                    f"Locked wheel is incompatible with this interpreter: {wheel.filename}"
-                )
+        for wheel, filename in zip(self.wheels, self._host_wheel_names(), strict=True):
             if isinstance(wheel, LocalWheelFile):
                 name = canonical_name(filename.distribution)
                 path = wheel.source.locate(root, name)
@@ -462,7 +470,22 @@ class LockMatrix:
         ))
 
     def select(self, name: str | None) -> Lockfile:
-        """Require a name even if a single entry matches the current host."""
+        """Select a named entry or require a unique compatible entry for @host."""
+        if name == "@host":
+            compatible = {}
+            for target, lock in self.targets:
+                try:
+                    lock._host_wheel_names()
+                except TargetMismatch:
+                    continue
+                compatible[target] = lock
+            if not compatible:
+                raise ValueError("No lock target matches this interpreter and platform; run ev lock")
+            if len(compatible) > 1:
+                available = ", ".join(compatible)
+                raise ValueError(f"Multiple lock targets match; select one with --lock-target ({available})")
+            return next(iter(compatible.values()))
+
         choices = dict(self.targets)
         if name not in choices:
             available = ", ".join(choices)

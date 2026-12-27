@@ -560,6 +560,12 @@ selected target against the running interpreter. Export can select a foreign
 target. `ev install --locked-wheels PATH --lock-target NAME` uses the named
 wheel selection as input to a fresh single-target project install.
 
+Use `--lock-target @host` to select the unique entry whose ABI, platform
+floor, recorded marker and Requires-Python outcomes, and wheel tags match
+the running interpreter. A host outside the recorded selections fails.
+If multiple entries match, pass a target name explicitly. This selection
+reads the existing lock and does not resolve or download wheels.
+
 ### `ev env`
 
 `list` shows completed environments, and `inspect [name]` shows an environment's

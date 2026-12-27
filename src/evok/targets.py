@@ -156,6 +156,10 @@ class TargetContext:
         return self.python_checks[specifier]
 
 
+class TargetMismatch(ValueError):
+    """A valid lock target cannot be replayed on this interpreter."""
+
+
 @dataclass(frozen=True)
 class LockedTarget:
     target: ResolutionTarget
@@ -199,7 +203,7 @@ class LockedTarget:
                 or actual.platform_version < expected.platform_version
             )
         ):
-            raise ValueError("evok.lock targets a different interpreter or platform; run ev lock")
+            raise TargetMismatch("evok.lock targets a different interpreter or platform; run ev lock")
 
         environment = marker_environment()
         if any(
@@ -210,4 +214,4 @@ class LockedTarget:
             != value
             for specifier, value in self.python
         ):
-            raise ValueError("Dependency marker or Requires-Python outcome changed; run ev lock")
+            raise TargetMismatch("Dependency marker or Requires-Python outcome changed; run ev lock")
