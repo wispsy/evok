@@ -17,7 +17,15 @@ import evok_build
 from evok_build import Builder, BuildPlan
 
 from evok.cache import default_cache_dir
-from evok.declared_build import BuildError, BuildReceipt, DeclaredArtifact, _sdist_metadata
+from evok.declared_build import (
+    BuildError,
+    BuildReceipt,
+    DeclaredArtifact,
+    _load_backend,
+    _sdist_metadata,
+    build_declared,
+)
+from evok.filesystem import is_redirect
 from evok.project import Project
 from evok.project_files import project_mutex, replace_project_file
 from evok.wheel_install import plan_wheel_install
@@ -111,9 +119,48 @@ def _stage(
         return DeclaredArtifact(plan.target, path, artifact.sha256, (), False, key, "miss")
 
 
+def _matching_backend(path: Path, fingerprint: tuple[tuple[str, str], ...]) -> bool:
+    """Identify a source-only copy of the installed Evok Build implementation."""
+    package = path / "evok_build"
+    if is_redirect(package) or not package.is_dir() or set(path.iterdir()) != {package}:
+        return False
+    files = tuple(sorted(package.iterdir()))
+    if any(is_redirect(file) or not file.is_file() or file.suffix != ".py" for file in files):
+        return False
+    return tuple((file.name, _digest(file)) for file in files) == fingerprint
+
+
+def build_declared_cached(
+    directory: Path | str,
+    destination: Path | str,
+    *,
+    index_url: str,
+    config_settings: dict | None = None,
+) -> BuildReceipt:
+    """Reuse native artifacts for a verified equivalent declared backend."""
+    project, backend, paths = _load_backend(directory)
+    if (
+        backend == "evok_build.backend"
+        and not project.build_system.requires
+        and not config_settings
+        and not project.config.get("tool", {}).get("evok")
+        and len(paths) == 1
+        and _matching_backend(paths[0], _backend_fingerprint())
+    ):
+        return _build_cached(project, destination, declared_path=paths[0])
+    return build_declared(
+        directory, destination, index_url=index_url, config_settings=config_settings,
+    )
+
+
 def build_native_cached(directory: Path | str, destination: Path | str) -> BuildReceipt:
     """Build or reuse native wheel and sdist bytes and report their verified identities."""
-    project = Project.load(directory)
+    return _build_cached(Project.load(directory), destination)
+
+
+def _build_cached(
+    project: Project, destination: Path | str, *, declared_path: Path | None = None,
+) -> BuildReceipt:
     builder = Builder(project)
     plans = (builder.plan("wheel"), builder.plan("sdist"))
     backend = _backend_fingerprint()
@@ -138,6 +185,19 @@ def build_native_cached(directory: Path | str, destination: Path | str) -> Build
             for target in ("wheel", "sdist")
         ):
             raise BuildError("Native build inputs changed while preparing artifacts")
+        if declared_path is not None:
+            _, _, current_paths = _load_backend(project.root)
+            if current_paths != (declared_path,) or not _matching_backend(declared_path, current_backend):
+                raise BuildError("Declared backend changed while preparing cached artifacts")
+            files = {}
+            _sdist_metadata(artifacts[1].path, source_files=files)
+            artifacts = (
+                replace(artifacts[0], bootstrap_requirements=()),
+                replace(
+                    artifacts[1], bootstrap_requirements=(),
+                    source_files=tuple(sorted(files.items())),
+                ),
+            )
         destination.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".evok-build-", dir=destination) as landing:
             copies = [
@@ -153,11 +213,12 @@ def build_native_cached(directory: Path | str, destination: Path | str) -> Build
                 for artifact, copy in zip(artifacts, copies, strict=True)
             )
     return BuildReceipt(
-        "evok_build.builder",
+        "evok_build.builder" if declared_path is None else "evok_build.backend",
         manifest,
         sys.version.split()[0],
         sys.implementation.name,
         sysconfig.get_platform(),
         (),
         published,
+        (declared_path.relative_to(project.root).as_posix(),) if declared_path is not None else None,
     )

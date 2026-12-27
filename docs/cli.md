@@ -279,7 +279,19 @@ platform, project manifest digest, artifact digests, and verification.
 Each artifact records digests for the bootstrap wheels and the final build
 environment. The sdist also records a sorted inventory of archived file
 paths and their SHA-256 digests. Config keys are recorded without their
-values. When a build requirement
+values.
+
+Use `--backend declared --cache` to reuse verified wheel and sdist artifacts
+when the project declares a source-only copy of the installed Evok Build
+backend. The copy must contain exactly the same Python files, with no build
+requirements, Evok workspace or source settings, or hook configuration.
+Evok uses its equivalent native build path for this case. The cache keys
+cover the selected project files, backend files, interpreter, platform,
+compression library, and target. Other projects run their declared hooks
+with the cache disabled. A receipt reports each artifact's hit, miss, or
+disabled state.
+
+When a build requirement
 has a workspace source, Evok builds its wheel before installing it into the
 isolated environment. Bootstrap, hook-provided, and transitive requirements
 use the same workspace and index source policy. For example, to build a
