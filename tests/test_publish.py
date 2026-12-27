@@ -65,6 +65,10 @@ def test_publish_dry_run_rejects_stale_and_corrupt_artifacts(publish_project, ca
     (b"Requires-Dist: base\nRequires-Dist: extra @ https://example.test/extra.whl",
      "direct URL dependency"),
     (b"Requires-Dist: base\nRequires-Dist: extra >=2\nDynamic: Requires-Dist", None),
+], ids=[
+    "duplicate-name", "duplicate-metadata-version", "duplicate-python-requirement",
+    "empty-python-requirement", "invalid-utf8-python-requirement", "dynamic-version",
+    "direct-dependency", "multiple-dependencies",
 ])
 def test_publish_dry_run_validates_unambiguous_core_metadata(publish_project, capsys, extra, message):
     source, = (publish_project / "dist").glob("*.tar.gz")
