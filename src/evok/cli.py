@@ -124,6 +124,22 @@ def cmd_build(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_publish(args: argparse.Namespace) -> int:
+    import json
+
+    from evok.project import Project
+    from evok.publish import plan_publish
+
+    try:
+        project = Project.load(args.path)
+        directory = args.dist or project.root / "dist"
+        print(json.dumps(plan_publish(project, directory, args.publish_url), indent=2))
+    except (OSError, ValueError) as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def cmd_build_declared(args: argparse.Namespace, directory: Path, dist: Path) -> int:
     import subprocess
     import zipfile
@@ -799,6 +815,12 @@ def main(argv: list[str] | None = None, *, _selected: bool = False) -> int:
         "--zipapp", action="store_true", help="Also generate executable .pyz zipapp"
     )
 
+    p_publish = subparsers.add_parser("publish", help="Verify and plan publication of local artifacts")
+    p_publish.add_argument("path", nargs="?", default=".", help="Project directory")
+    p_publish.add_argument("--dist", type=Path, help="Directory containing built artifacts")
+    p_publish.add_argument("--publish-url", default="https://upload.pypi.org/legacy/")
+    p_publish.add_argument("--dry-run", action="store_true", required=True, help="Print the local plan")
+
     # scan
     p_scan = subparsers.add_parser("scan", help="Audit AST imports vs declared dependencies")
     p_scan.add_argument("path", nargs="?", default=".", help="Project directory")
@@ -985,6 +1007,7 @@ def main(argv: list[str] | None = None, *, _selected: bool = False) -> int:
     commands = {
         "init": cmd_init,
         "build": cmd_build,
+        "publish": cmd_publish,
         "scan": cmd_scan,
         "workspace": cmd_workspace_graph,
         "prune": cmd_prune,
