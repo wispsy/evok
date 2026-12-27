@@ -60,6 +60,7 @@ def test_publish_dry_run_rejects_stale_and_corrupt_artifacts(publish_project, ca
     (b"metadata-version: 2.4", "must declare Metadata-Version exactly once"),
     (b"Requires-Python: >=3.11\nrequires-python: >=3.12", "Requires-Python more than once"),
     (b"Requires-Python:", "empty Requires-Python"),
+    (b"Requires-Python: >=3.\xc3\xa9", "Invalid"),
     (b"Dynamic: Version", "cannot mark project identity"),
     (b"Requires-Dist: base\nRequires-Dist: extra @ https://example.test/extra.whl",
      "direct URL dependency"),

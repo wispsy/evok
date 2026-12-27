@@ -6,7 +6,7 @@ import re
 import stat
 import tarfile
 import zipfile
-from email.parser import BytesParser
+from email.parser import Parser
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -21,7 +21,7 @@ from evok.wheel_install import plan_wheel_install
 
 
 def _validate_metadata(metadata: bytes, kind: str, name: str, version: BitPackedVersion) -> None:
-    headers = BytesParser().parsebytes(metadata, headersonly=True)
+    headers = Parser().parsestr(metadata.decode("utf-8"), headersonly=True)
     required = ("Metadata-Version", "Name", "Version")
     for field in required:
         if len(headers.get_all(field, ())) != 1:
