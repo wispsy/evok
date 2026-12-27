@@ -12,6 +12,7 @@ from venv import EnvBuilder
 import pytest
 from evok_build import Builder, backend
 
+from evok.artifact_cache import ArtifactCache
 from evok.cli import main
 from evok.declared_build import BuildError, install_declared_editable
 from evok.project_env import ProjectEnvironments
@@ -354,7 +355,7 @@ def test_zip_source_requires_a_matching_root(wheel_index, tmp_path, capsys):
     assert not (tmp_path / "evok.lock").exists()
 
 
-def test_git_source_dependency_locks_and_replays(wheel_index, tmp_path):
+def test_git_source_dependency_locks_and_replays(wheel_index, tmp_path, capsys):
     source = tmp_path / "source with spaces"
     _project(source, "from evok_build.backend import build_wheel\n")
 
@@ -369,7 +370,8 @@ def test_git_source_dependency_locks_and_replays(wheel_index, tmp_path):
     origin = source.as_uri()
     root = tmp_path / "consumer"
     root.mkdir()
-    (root / "pyproject.toml").write_text(
+    manifest = root / "pyproject.toml"
+    manifest.write_text(
         '[project]\nname = "consumer"\n'
         f'dependencies = {json.dumps([f"example @ git+{origin}@{commit}"])}\n',
         encoding="utf-8",
@@ -399,6 +401,30 @@ def test_git_source_dependency_locks_and_replays(wheel_index, tmp_path):
     }
     python = active / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     subprocess.run([python, "-I", "-c", "import example; assert example.VALUE == 1"], check=True)
+
+    original = manifest.read_bytes()
+    manifest.write_bytes(original.replace(commit.encode(), b"0" * 40))
+    assert main(["sync", str(root)]) == 1
+    assert "stale" in capsys.readouterr().err
+    assert lock.read_bytes() == snapshot
+    manifest.write_bytes(original)
+
+    wheel["source"]["commit"] = "0" * 40
+    lock.write_text(json.dumps(record), encoding="utf-8")
+    assert main(["sync", str(root)]) == 1
+    assert "Locked Git source changed" in capsys.readouterr().err
+    lock.write_bytes(snapshot)
+    assert ProjectEnvironments(root).active() == active
+
+    fresh = tmp_path / "fresh"
+    fresh.mkdir()
+    (fresh / "pyproject.toml").write_bytes(original)
+    (fresh / "evok.lock").write_bytes(snapshot)
+    cached = ArtifactCache().directory / f"{wheel['sha256']}.whl"
+    cached.write_bytes(b"corrupt cache entry")
+    assert main(["sync", str(fresh)]) == 1
+    assert "absent from the artifact cache" in capsys.readouterr().err
+    assert ProjectEnvironments(fresh).active() is None
 
 
 @pytest.mark.parametrize("editable", [False, True])

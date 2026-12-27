@@ -46,7 +46,17 @@ def test_git_snapshot_uses_exact_committed_contents(tmp_path, repository):
     "git+http://example.invalid/sample.git@" + "0" * 40,
     "git+https://name@example.invalid/sample.git@" + "0" * 40,
     "git+file://remote/sample.git@" + "0" * 40,
+    "git+file:////remote/sample.git@" + "0" * 40,
 ])
 def test_git_reference_refuses_unsupported_locations_and_revisions(reference):
     with pytest.raises(ValueError, match="Git sources require"):
         GitReference.parse(reference)
+
+
+def test_git_snapshot_refuses_unavailable_commit(tmp_path, repository):
+    source, _ = repository
+    reference = GitReference.parse(f"git+{source.as_uri()}@{'0' * 40}")
+    state = tmp_path / "state"
+    state.mkdir()
+    with pytest.raises(ValueError, match="Cannot fetch Git source"):
+        archive_commit(reference, state, limit=4096)
