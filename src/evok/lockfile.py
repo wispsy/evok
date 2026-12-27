@@ -13,6 +13,7 @@ from pathlib import Path
 from evok.dependency_groups import group_requirements, normalize_groups
 from evok.editable_lock import EditableBuildLock
 from evok.environment_integrity import verify
+from evok.git_source import GitBuildSource, GitReference
 from evok.index import (
     DirectoryBuildSource,
     LocalDirectorySource,
@@ -30,7 +31,7 @@ from evok.pep440 import BitPackedVersion
 from evok.project import Project
 from evok.project_env import _ENV_NAME, ProjectEnvironments, environment_lease
 from evok.project_files import project_mutex, replace_project_file
-from evok.resolver import canonical_name
+from evok.resolver import Requirement, canonical_name
 from evok.targets import LockedTarget, ResolutionTarget, TargetContext
 from evok.wheel_tags import HostTags, WheelName
 from evok.workspace import Workspace
@@ -94,6 +95,9 @@ class Lockfile:
             if not portable:
                 raise ValueError("Named indexes require a portable lock target")
             version = 8
+        if any(isinstance(wheel, SourceWheelFile) and isinstance(wheel.source, GitBuildSource)
+               for wheel in self.wheels):
+            version = 9
         return (
             json.dumps(
                 {
@@ -131,7 +135,7 @@ class Lockfile:
         if not isinstance(data, dict) or "version" not in data:
             raise ValueError("Invalid Evok lockfile structure")
         version = data.get("version")
-        if type(version) is not int or not 1 <= version <= 8:
+        if type(version) is not int or not 1 <= version <= 9:
             raise ValueError("Unsupported Evok lockfile version")
         keys = {"version", "project", "target", "index", "wheels"}
         if version >= 2 and "editables" in data:
@@ -171,6 +175,9 @@ class Lockfile:
             local_directory = (
                 version >= 7 and isinstance(item.get("source"), dict) and "path" in item["source"]
             )
+            git_source = (
+                version >= 9 and isinstance(item.get("source"), dict) and "commit" in item["source"]
+            )
             if version >= 6 and "source" in item:
                 fields.update(("source", "build_requirements"))
             local_path = version >= 4 and "path" in item
@@ -180,6 +187,8 @@ class Lockfile:
                 fields.add("direct")
             if local_directory:
                 fields.remove("url")
+            if git_source and (local_path or local_directory or item.get("direct") is not True):
+                raise ValueError("Invalid locked Git source record")
             if version >= 8 and "index_url" in item:
                 if local_path or local_directory or item.get("direct") is True:
                     raise ValueError("Only indexed artifacts may record a named index URL")
@@ -205,9 +214,14 @@ class Lockfile:
             elif "source" in fields:
                 source = item["source"]
                 requirements = item["build_requirements"]
+                source_fields = {"filename", "url", "sha256"}
+                if local_directory:
+                    source_fields = {"path", "sha256"}
+                elif git_source:
+                    source_fields = {"url", "commit", "sha256"}
                 if (
                     not isinstance(source, dict)
-                    or set(source) != ({"path", "sha256"} if local_directory else {"filename", "url", "sha256"})
+                    or set(source) != source_fields
                     or any(not isinstance(value, str) for value in source.values())
                     or not _DIGEST.fullmatch(source["sha256"])
                     or not isinstance(requirements, list)
@@ -226,9 +240,13 @@ class Lockfile:
                     item = item | {"url": ""}
                 else:
                     if source["url"] != item["url"]:
-                        raise ValueError("Locked source distribution URL differs from its wheel origin")
-                    _validate_index_url(item["url"])
-                    selected_source = SdistFile(**source)
+                        raise ValueError("Locked source URL differs from its wheel origin")
+                    if git_source:
+                        GitReference.parse(f"git+{source['url']}@{source['commit']}")
+                        selected_source = GitBuildSource(**source)
+                    else:
+                        _validate_index_url(item["url"])
+                        selected_source = SdistFile(**source)
                 wheel = SourceWheelFile(**(item | {
                     "source": selected_source,
                     "build_requirements": tuple(tuple(pair) for pair in requirements),
@@ -319,6 +337,12 @@ class Lockfile:
             or not self._matches_requirements(inputs)
         ):
             raise ValueError("evok.lock is stale for this project; run ev lock")
+        git_requirements = {
+            requirement.name: GitReference.parse(requirement.url)
+            for declaration in inputs.requirements if "git+" in declaration
+            if (requirement := Requirement.for_current_environment(declaration, applies=context.applies))
+            and requirement.url and requirement.url.startswith("git+")
+        }
         for wheel in self.wheels:
             filename = WheelName.parse(wheel.filename)
             if filename is None:
@@ -335,6 +359,14 @@ class Lockfile:
                 or inputs.directory_sources.get(name) != directory
             ):
                 raise ValueError(f"evok.lock has an incompatible source for {name}; run ev lock")
+            expected_git = git_requirements.pop(name, None)
+            if expected_git is not None and (
+                not isinstance(wheel, SourceWheelFile) or not isinstance(wheel.source, GitBuildSource)
+                or wheel.source.reference != expected_git
+            ):
+                raise ValueError(f"Locked Git source changed for {name}; run ev lock")
+        if git_requirements:
+            raise ValueError(f"Git sources are missing from evok.lock: {', '.join(sorted(git_requirements))}")
         return inputs
 
     def _check_host(self) -> None:
