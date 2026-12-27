@@ -6,6 +6,7 @@ import json
 import os
 import re
 import sys
+import tomllib
 from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
@@ -437,11 +438,7 @@ class LockMatrix:
     targets: tuple[tuple[str, Lockfile], ...]
 
     def __post_init__(self) -> None:
-        names = [name for name, _ in self.targets]
-        if len(names) < 2 or len(names) != len(set(names)):
-            raise ValueError("A lock matrix requires at least two distinct target names")
-        if any(not _TARGET_NAME.fullmatch(name) for name in names):
-            raise ValueError("Invalid lock target name")
+        _check_target_names([name for name, _ in self.targets])
         if any(not isinstance(lock.target, LockedTarget) for _, lock in self.targets):
             raise ValueError("A lock matrix requires explicit resolution targets")
         settings = {(lock.requires_python, lock.groups, lock.index_url) for _, lock in self.targets}
@@ -490,6 +487,13 @@ def _unique_keys(pairs: list[tuple[str, object]]) -> dict:
             raise ValueError(f"Duplicate field in Evok lock matrix: {key!r}")
         record[key] = value
     return record
+
+
+def _check_target_names(names: list[str]) -> None:
+    if len(names) < 2 or len(names) != len(set(names)):
+        raise ValueError("A lock matrix requires at least two distinct target names")
+    if any(not _TARGET_NAME.fullmatch(name) for name in names):
+        raise ValueError("Invalid lock target name")
 
 
 def _valid_local_path(path: str) -> bool:
@@ -558,23 +562,60 @@ def plan_lock(
     )
 
 
+def plan_lock_matrix(
+    project: Project | Path | str,
+    targets: dict[str, ResolutionTarget],
+    *,
+    index_url: str = "https://pypi.org/simple/",
+    groups: tuple[str, ...] = (),
+) -> LockMatrix:
+    """Resolve each named target independently with the same project inputs."""
+    _check_target_names(list(targets))
+    selections = []
+    for name, target in sorted(targets.items()):
+        selections.append((name, plan_lock(project, index_url=index_url, groups=groups, target=target)))
+    return LockMatrix(tuple(selections))
+
+
+def load_lock_targets(path: Path) -> dict[str, ResolutionTarget]:
+    """Read the declared targets from a TOML manifest."""
+    with path.open("rb") as stream:
+        data = tomllib.load(stream)
+    if set(data) != {"targets"} or not isinstance(data["targets"], dict):
+        raise ValueError("Expected a [targets] table in the lock target manifest")
+    targets = {}
+    for name, fields in data["targets"].items():
+        if not isinstance(fields, dict):
+            raise TypeError(f"Expected a table for lock target {name!r}")
+        try:
+            targets[name] = ResolutionTarget(**({"implementation": "cpython"} | fields))
+        except (TypeError, ValueError) as error:
+            raise ValueError(f"Invalid lock target {name!r}: {error}") from error
+    return targets
+
+
 def environment_root(project: Project | Path | str) -> Path:
     path = project.root if isinstance(project, Project) else Path(project).resolve()
     workspace = Workspace.discover(path)
     return workspace.root if workspace is not None else path
 
 
-def write_lock(project: Project | Path | str, lock: Lockfile) -> Path:
+def write_lock(project: Project | Path | str, lock: Lockfile | LockMatrix) -> Path:
     root = environment_root(project)
     with project_mutex(root):
         _recover_transaction(ProjectEnvironments(root))
-        lock._check_project(Project.load(root))
-        if not isinstance(lock.target, LockedTarget):
-            lock._check_host()
+        selected_project = Project.load(root)
+        snapshots = (lock,) if isinstance(lock, Lockfile) else tuple(
+            target for _, target in lock.targets
+        )
+        for snapshot in snapshots:
+            snapshot._check_project(selected_project)
+            if not isinstance(snapshot.target, LockedTarget):
+                snapshot._check_host()
         return _write_lock(root, lock)
 
 
-def _write_lock(root: Path, lock: Lockfile) -> Path:
+def _write_lock(root: Path, lock: Lockfile | LockMatrix) -> Path:
     path = root / LOCK_NAME
     contents = lock.to_json().encode()
     if not path.exists() or path.read_bytes() != contents:

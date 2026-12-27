@@ -318,6 +318,37 @@ def test_lock_matrix_preserves_exact_named_snapshots(tmp_path, wheel_index):
         read_lock_contents(matrix.to_json().replace('"native":', '"linux":'))
 
 
+def test_lock_resolves_explicit_target_manifest_atomically(tmp_path, wheel_index, capsys):
+    (tmp_path / "pyproject.toml").write_text(
+        "[project]\nname='consumer'\ndependencies=["
+        "'example==1; sys_platform == \"linux\"',"
+        "'example==2; sys_platform == \"win32\"']\n", encoding="utf-8",
+    )
+    for version in ("1", "2"):
+        wheel_index.add("example", version)
+    manifest = tmp_path / "targets.toml"
+    linux = "[targets.linux]\npython='3.12'\nplatform='linux'\narchitecture='x86_64'\n"
+    windows = "[targets.windows]\npython='3.14'\nplatform='windows'\narchitecture='AMD64'\n"
+    manifest.write_text(windows + linux, encoding="utf-8")
+    args = ["lock", str(tmp_path), "--targets", str(manifest), "--index-url", wheel_index.url]
+    path = tmp_path / LOCK_NAME
+    assert main([*args, "--dry-run"]) == 0
+    planned = capsys.readouterr().out
+    assert not path.exists()
+    manifest.write_text(linux + windows, encoding="utf-8")
+    assert main(args) == 0
+    assert path.read_text(encoding="utf-8") == planned
+    matrix = read_lock_contents(planned)
+    assert isinstance(matrix, LockMatrix)
+    assert [lock.wheels[0].filename for _, lock in matrix.targets] == [
+        "example-1-py3-none-any.whl", "example-2-py3-none-any.whl",
+    ]
+    manifest.write_text(linux + windows.replace("'3.14'", "'invalid'"), encoding="utf-8")
+    assert main(args) == 1
+    assert "Invalid lock target 'windows'" in capsys.readouterr().err
+    assert path.read_text(encoding="utf-8") == planned
+
+
 def test_foreign_target_locks_linux_wheel_and_marker_dependencies(wheel_index, tmp_path):
     (tmp_path / "pyproject.toml").write_text(
         '[project]\nname="consumer"\nrequires-python=">=3.12"\n'

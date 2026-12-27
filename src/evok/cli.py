@@ -473,7 +473,7 @@ def cmd_lock(args: argparse.Namespace) -> int:
     import zipfile
 
     from evok.inline_script import plan_script_lock, script_lock_path
-    from evok.lockfile import plan_lock, write_lock
+    from evok.lockfile import load_lock_targets, plan_lock, plan_lock_matrix, write_lock
     from evok.project_files import replace_project_file
     from evok.resolver import ResolutionError
     from evok.targets import ResolutionTarget
@@ -509,6 +509,8 @@ def cmd_lock(args: argparse.Namespace) -> int:
                 platform_release=args.platform_release,
                 platform_build=args.platform_build,
             )
+        if args.targets is not None and (target is not None or args.script is not None):
+            raise ValueError("--targets cannot be combined with --script or single-target flags")
         if args.script is not None:
             if args.path != "." or args.group or target is not None:
                 raise ValueError("--script cannot be combined with a project path, group, or target")
@@ -521,9 +523,15 @@ def cmd_lock(args: argparse.Namespace) -> int:
                 replace_project_file(path, lock.to_json().encode())
                 print(f"Wrote {path}")
         else:
-            lock = plan_lock(
-                args.path, index_url=args.index_url, groups=tuple(args.group), target=target
-            )
+            if args.targets is None:
+                lock = plan_lock(
+                    args.path, index_url=args.index_url, groups=tuple(args.group), target=target
+                )
+            else:
+                lock = plan_lock_matrix(
+                    args.path, load_lock_targets(args.targets),
+                    index_url=args.index_url, groups=tuple(args.group),
+                )
             if args.dry_run:
                 print(lock.to_json(), end="")
             else:
@@ -838,6 +846,7 @@ def main(argv: list[str] | None = None, *, _selected: bool = False) -> int:
     )
     p_lock.add_argument("--dry-run", action="store_true", help="Print the proposed lockfile")
     p_lock.add_argument("--group", action="append", default=[], help="Include a dependency group")
+    p_lock.add_argument("--targets", type=Path, help="TOML manifest of named resolution targets")
 
     p_lock.add_argument("--python", help="Target Python version, e.g. 3.14 or 3.14.2")
     p_lock.add_argument("--platform", choices=("macos", "linux", "windows"), help="Target OS")
