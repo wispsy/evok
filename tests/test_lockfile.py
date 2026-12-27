@@ -327,6 +327,36 @@ def test_lock_matrix_preserves_exact_named_snapshots(tmp_path, wheel_index):
         read_lock_contents(matrix.to_json().replace('"native":', '"linux":'))
 
 
+def test_matrix_host_selection_refuses_overlaps_and_uncovered_hosts(tmp_path, wheel_index):
+    (tmp_path / "pyproject.toml").write_text('[project]\nname="consumer"\n', encoding="utf-8")
+    host = ResolutionTarget.current()
+    local = plan_lock(tmp_path, index_url=wheel_index.url, target=host)
+    with pytest.raises(ValueError, match=r"Multiple lock targets match.*first, second"):
+        LockMatrix((("second", local), ("first", local))).select("@host")
+
+    other_version = "3.11" if host.tags.minor != 11 else "3.12"
+    foreign = plan_lock(tmp_path, index_url=wheel_index.url, target=replace(host, python=other_version))
+    with pytest.raises(ValueError, match="No lock target matches"):
+        LockMatrix((("first", foreign), ("second", foreign))).select("@host")
+
+
+def test_matrix_host_selection_distinguishes_python_full_version_markers(tmp_path, wheel_index):
+    host = ResolutionTarget.current()
+    future = f"3.{host.tags.minor}.999"
+    (tmp_path / "pyproject.toml").write_text(
+        "[project]\nname='consumer'\ndependencies=["
+        f"'example==1; python_full_version < \"{future}\"',"
+        f"'example==2; python_full_version >= \"{future}\"']\n", encoding="utf-8",
+    )
+    for version in ("1", "2"):
+        wheel_index.add("example", version)
+    matrix = plan_lock_matrix(
+        tmp_path, {"future": replace(host, python=future), "local": host}, index_url=wheel_index.url
+    )
+    assert matrix.select("@host") == matrix.select("local")
+    assert matrix.select("future").wheels[0].filename == "example-2-py3-none-any.whl"
+
+
 def test_lock_resolves_explicit_target_manifest_atomically(tmp_path, wheel_index, capsys):
     (tmp_path / "pyproject.toml").write_text(
         "[project]\nname='consumer'\ndependencies=["
@@ -386,14 +416,14 @@ def test_matrix_replay_requires_explicit_compatible_target(tmp_path, wheel_index
         assert store.active() is None
         assert not wheel_index.requests
 
-    assert main([*sync, "--lock-target", "local", "--dry-run"]) == 0
+    assert main([*sync, "--lock-target", "@host", "--dry-run"]) == 0
     assert "example-1.0" in capfd.readouterr().out
     assert not wheel_index.requests
-    assert main([*sync, "--lock-target", "local"]) == 0
+    assert main([*sync, "--lock-target", "@host"]) == 0
     assert store.active() is not None
     assert wheel_index.requests == [local_url]
     assert path.read_bytes() == before
-    assert main(["env", "verify", "--project", str(tmp_path), "--lock-target", "local"]) == 0
+    assert main(["env", "verify", "--project", str(tmp_path), "--lock-target", "@host"]) == 0
     capfd.readouterr()
     assert main(["export", str(tmp_path), "--lock-target", "other"]) == 0
     assert other_url in capfd.readouterr().out
