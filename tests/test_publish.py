@@ -1,6 +1,8 @@
 import hashlib
+import io
 import json
 import shutil
+import tarfile
 
 import pytest
 
@@ -51,3 +53,39 @@ def test_publish_dry_run_rejects_stale_and_corrupt_artifacts(publish_project, ca
     assert "Invalid wheel archive" in capsys.readouterr().err
     assert main([*args, "--publish-url", "http://example.invalid/legacy/"]) == 1
     assert "HTTPS or loopback HTTP" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("extra", "message"), [
+    (b"nAmE: sample-project", "must declare Name exactly once"),
+    (b"metadata-version: 2.4", "must declare Metadata-Version exactly once"),
+    (b"Requires-Python: >=3.11\nrequires-python: >=3.12", "Requires-Python more than once"),
+    (b"Requires-Python:", "empty Requires-Python"),
+    (b"Dynamic: Version", "cannot mark project identity"),
+    (b"Requires-Dist: base\nRequires-Dist: extra @ https://example.test/extra.whl",
+     "direct URL dependency"),
+    (b"Requires-Dist: base\nRequires-Dist: extra >=2\nDynamic: Requires-Dist", None),
+])
+def test_publish_dry_run_validates_unambiguous_core_metadata(publish_project, capsys, extra, message):
+    source, = (publish_project / "dist").glob("*.tar.gz")
+    with tarfile.open(source) as archive:
+        members = [
+            (member, archive.extractfile(member).read() if member.isfile() else None)
+            for member in archive
+        ]
+    with tarfile.open(source, "w:gz") as archive:
+        for member, contents in members:
+            if member.name.endswith("/PKG-INFO"):
+                headers = b"Metadata-Version: 2.4\nName: sample-project\nVersion: 0.1.0\n"
+                contents = headers + extra + b"\n\n"
+                member.size = len(contents)
+            archive.addfile(member, io.BytesIO(contents) if contents is not None else None)
+
+    capsys.readouterr()
+    status = main(["publish", str(publish_project), "--dry-run"])
+    output = capsys.readouterr()
+    if message is None:
+        assert status == 0
+        assert json.loads(output.out)["artifacts"][-1]["filename"] == source.name
+    else:
+        assert status == 1
+        assert message in output.err
