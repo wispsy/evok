@@ -20,6 +20,7 @@ def run_project_command(
     *,
     project: Path | str | None = None,
     module: bool = False,
+    lock_target: str | None = None,
 ) -> subprocess.CompletedProcess:
     """Run an installed tool or a Python module and return its process result."""
     check_target(target, module=module)
@@ -29,7 +30,7 @@ def run_project_command(
     if selected is None:
         raise ValueError(f"No Evok project found for {directory}")
 
-    with locked_environment(selected.root) as (_, environment):
+    with locked_environment(selected.root, lock_target=lock_target) as (_, environment):
         return run_installed_command(environment, target, args, module=module)
 
 

@@ -1,4 +1,4 @@
-"""Record and consume exact dependency selections for one interpreter target."""
+"""Record and consume exact dependency selections for interpreter targets."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import json
 import os
 import re
 import sys
+import tomllib
 from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
@@ -39,6 +40,8 @@ from evok.workspace import Workspace
 LOCK_NAME = "evok.lock"
 _TRANSACTION = ".evok-install-transaction.json"
 _DIGEST = re.compile(r"[0-9a-f]{64}")
+_TARGET_NAME = re.compile(r"[a-z0-9][a-z0-9_-]*")
+_MATRIX_VERSION = 10
 
 
 def _wheel_record(wheel: WheelFile) -> dict:
@@ -131,7 +134,10 @@ class Lockfile:
 
     @classmethod
     def from_json(cls, text: str) -> Lockfile:
-        data = json.loads(text)
+        return cls._from_record(json.loads(text))
+
+    @classmethod
+    def _from_record(cls, data: object) -> Lockfile:
         if not isinstance(data, dict) or "version" not in data:
             raise ValueError("Invalid Evok lockfile structure")
         version = data.get("version")
@@ -425,6 +431,71 @@ class Lockfile:
         return InstallPlan(root, self.index_url, Path(sys.executable), tuple(selected), inputs.editables)
 
 
+@dataclass(frozen=True)
+class LockMatrix:
+    """Named exact selections for explicitly declared interpreter targets."""
+
+    targets: tuple[tuple[str, Lockfile], ...]
+
+    def __post_init__(self) -> None:
+        _check_target_names([name for name, _ in self.targets])
+        if any(not isinstance(lock.target, LockedTarget) for _, lock in self.targets):
+            raise ValueError("A lock matrix requires explicit resolution targets")
+        settings = {(lock.requires_python, lock.groups, lock.index_url) for _, lock in self.targets}
+        if len(settings) != 1:
+            raise ValueError("Lock targets must share Python requirements, groups, and index")
+        object.__setattr__(self, "targets", tuple(sorted(self.targets)))
+
+    def to_json(self) -> str:
+        data = {
+            "version": _MATRIX_VERSION,
+            "targets": {name: json.loads(lock.to_json()) for name, lock in self.targets},
+        }
+        return json.dumps(data, indent=2, sort_keys=True) + "\n"
+
+    @classmethod
+    def _from_record(cls, data: dict) -> LockMatrix:
+        if set(data) != {"version", "targets"} or not isinstance(data["targets"], dict):
+            raise ValueError("Invalid Evok lock matrix structure")
+        return cls(tuple(
+            (name, Lockfile._from_record(record)) for name, record in data["targets"].items()
+        ))
+
+    def select(self, name: str | None) -> Lockfile:
+        """Require a name even if a single entry matches the current host."""
+        choices = dict(self.targets)
+        if name not in choices:
+            available = ", ".join(choices)
+            if name is None:
+                raise ValueError(f"Select a lock target with --lock-target ({available})")
+            raise ValueError(f"Unknown lock target {name!r}; available targets: {available}")
+        return choices[name]
+
+
+def read_lock_contents(text: str) -> Lockfile | LockMatrix:
+    """Read a single-target lock or a named lock matrix."""
+    data = json.loads(text)
+    if isinstance(data, dict) and type(data.get("version")) is int and data["version"] == _MATRIX_VERSION:
+        return LockMatrix._from_record(json.loads(text, object_pairs_hook=_unique_keys))
+    return Lockfile._from_record(data)
+
+
+def _unique_keys(pairs: list[tuple[str, object]]) -> dict:
+    record = {}
+    for key, value in pairs:
+        if key in record:
+            raise ValueError(f"Duplicate field in Evok lock matrix: {key!r}")
+        record[key] = value
+    return record
+
+
+def _check_target_names(names: list[str]) -> None:
+    if len(names) < 2 or len(names) != len(set(names)):
+        raise ValueError("A lock matrix requires at least two distinct target names")
+    if any(not _TARGET_NAME.fullmatch(name) for name in names):
+        raise ValueError("Invalid lock target name")
+
+
 def _valid_local_path(path: str) -> bool:
     if not path or "\x00" in path:
         return False
@@ -491,23 +562,60 @@ def plan_lock(
     )
 
 
+def plan_lock_matrix(
+    project: Project | Path | str,
+    targets: dict[str, ResolutionTarget],
+    *,
+    index_url: str = "https://pypi.org/simple/",
+    groups: tuple[str, ...] = (),
+) -> LockMatrix:
+    """Resolve each named target independently with the same project inputs."""
+    _check_target_names(list(targets))
+    selections = []
+    for name, target in sorted(targets.items()):
+        selections.append((name, plan_lock(project, index_url=index_url, groups=groups, target=target)))
+    return LockMatrix(tuple(selections))
+
+
+def load_lock_targets(path: Path) -> dict[str, ResolutionTarget]:
+    """Read the declared targets from a TOML manifest."""
+    with path.open("rb") as stream:
+        data = tomllib.load(stream)
+    if set(data) != {"targets"} or not isinstance(data["targets"], dict):
+        raise ValueError("Expected a [targets] table in the lock target manifest")
+    targets = {}
+    for name, fields in data["targets"].items():
+        if not isinstance(fields, dict):
+            raise TypeError(f"Expected a table for lock target {name!r}")
+        try:
+            targets[name] = ResolutionTarget(**({"implementation": "cpython"} | fields))
+        except (TypeError, ValueError) as error:
+            raise ValueError(f"Invalid lock target {name!r}: {error}") from error
+    return targets
+
+
 def environment_root(project: Project | Path | str) -> Path:
     path = project.root if isinstance(project, Project) else Path(project).resolve()
     workspace = Workspace.discover(path)
     return workspace.root if workspace is not None else path
 
 
-def write_lock(project: Project | Path | str, lock: Lockfile) -> Path:
+def write_lock(project: Project | Path | str, lock: Lockfile | LockMatrix) -> Path:
     root = environment_root(project)
     with project_mutex(root):
         _recover_transaction(ProjectEnvironments(root))
-        lock._check_project(Project.load(root))
-        if not isinstance(lock.target, LockedTarget):
-            lock._check_host()
+        selected_project = Project.load(root)
+        snapshots = (lock,) if isinstance(lock, Lockfile) else tuple(
+            target for _, target in lock.targets
+        )
+        for snapshot in snapshots:
+            snapshot._check_project(selected_project)
+            if not isinstance(snapshot.target, LockedTarget):
+                snapshot._check_host()
         return _write_lock(root, lock)
 
 
-def _write_lock(root: Path, lock: Lockfile) -> Path:
+def _write_lock(root: Path, lock: Lockfile | LockMatrix) -> Path:
     path = root / LOCK_NAME
     contents = lock.to_json().encode()
     if not path.exists() or path.read_bytes() != contents:
@@ -515,25 +623,27 @@ def _write_lock(root: Path, lock: Lockfile) -> Path:
     return path
 
 
-def plan_sync(project: Project | Path | str = ".") -> InstallPlan:
+def plan_sync(project: Project | Path | str = ".", *, lock_target: str | None = None) -> InstallPlan:
     """Turn a fresh lock into an install plan without contacting a package index."""
     root = environment_root(project)
     with project_mutex(root):
-        return _read_sync_plan(root)
+        return _read_sync_plan(root, lock_target)
 
 
-def _read_sync_plan(root: Path) -> InstallPlan:
+def _read_sync_plan(root: Path, lock_target: str | None) -> InstallPlan:
     transaction = root / ".evok" / _TRANSACTION
     if transaction.exists() or transaction.is_symlink():
         raise ValueError("Interrupted installation; run ev sync to recover it")
-    return _read_lock(root).install_plan(root)
+    return _read_lock(root, lock_target).install_plan(root)
 
 
-def verify_active_environment(project: Project | Path | str = ".") -> Path:
+def verify_active_environment(
+    project: Project | Path | str = ".", *, lock_target: str | None = None,
+) -> Path:
     """Return the active environment path after verifying it against the current lock."""
     store = ProjectEnvironments(environment_root(project))
     with project_mutex(store.root):
-        plan = _read_sync_plan(store.root)
+        plan = _read_sync_plan(store.root, lock_target)
         active = store.active()
         if active is None:
             raise ValueError("No active Evok environment; run ev sync")
@@ -545,12 +655,22 @@ def verify_active_environment(project: Project | Path | str = ".") -> Path:
         return active
 
 
-def _read_lock(root: Path) -> Lockfile:
+def select_lock(text: str, lock_target: str | None = None) -> Lockfile:
+    """Read the exact selection requested by a consumer of a lockfile."""
+    lock = read_lock_contents(text)
+    if isinstance(lock, LockMatrix):
+        return lock.select(lock_target)
+    if lock_target is not None:
+        raise ValueError("--lock-target requires a lock matrix")
+    return lock
+
+
+def _read_lock(root: Path, lock_target: str | None = None) -> Lockfile:
     try:
         text = (root / LOCK_NAME).read_text(encoding="utf-8")
     except FileNotFoundError as error:
         raise ValueError("evok.lock is missing; run ev lock") from error
-    return Lockfile.from_json(text)
+    return select_lock(text, lock_target)
 
 
 def _lock_bytes(path: Path) -> bytes | None:
@@ -622,14 +742,16 @@ def _recover_transaction(store: ProjectEnvironments) -> None:
 
 
 @contextmanager
-def locked_environment(project: Path | str, *, update: Lockfile | None = None):
+def locked_environment(
+    project: Path | str, *, update: Lockfile | None = None, lock_target: str | None = None,
+):
     """Prepare and retain the exact environment used while executing a locked plan."""
     store = ProjectEnvironments(environment_root(project))
     with ExitStack() as stack:
         with project_mutex(store.root):
             _recover_transaction(store)
             if update is None:
-                plan = _read_lock(store.root).install_plan(store.root)
+                plan = _read_lock(store.root, lock_target).install_plan(store.root)
             else:
                 plan = update.install_plan(Project.load(store.root))
             environment = _provision(plan, store)
