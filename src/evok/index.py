@@ -17,6 +17,7 @@ from urllib.parse import unquote, urljoin, urlsplit
 
 from evok.artifact_cache import ArtifactCache
 from evok.filesystem import open_regular
+from evok.git_source import GitBuildSource, GitReference
 from evok.metadata import PyPISimpleClient, _validate_index_url, parse_metadata_bytes
 from evok.pep440 import BitPackedVersion
 from evok.resolver import (
@@ -129,7 +130,7 @@ class DirectoryBuildSource:
 
 @dataclass(frozen=True, kw_only=True)
 class SourceWheelFile(WheelFile):
-    source: SdistFile | DirectoryBuildSource
+    source: SdistFile | DirectoryBuildSource | GitBuildSource
     build_requirements: tuple[tuple[str, str], ...]
 
     def download(self, client: PyPISimpleClient) -> bytes:
@@ -386,6 +387,9 @@ class PyPIProvider:
     def get_direct_candidate(self, name: str, reference: str) -> Candidate:
         key = (name, reference)
         if key not in self._direct:
+            if reference.startswith("git+"):
+                self._direct[key] = self._git_candidate(name, reference)
+                return self._direct[key]
             location = urlsplit(reference)
             url = location._replace(fragment="").geturl()
             digest = re.fullmatch(r"sha256=([0-9a-fA-F]{64})", location.fragment)
@@ -441,6 +445,31 @@ class PyPIProvider:
                 _context=self.context,
             )
         return self._direct[key]
+
+    def _git_candidate(self, name: str, declaration: str) -> WheelCandidate:
+        from evok.source_build import prepare_git
+
+        reference = GitReference.parse(declaration)
+        locked = self.locked_wheel(name)
+        if locked is not None or self.requires_locked_wheels:
+            if (
+                not isinstance(locked, SourceWheelFile) or not locked.direct
+                or not isinstance(locked.source, GitBuildSource)
+                or locked.source.reference != reference
+            ):
+                raise CandidateUnavailable(f"Git source for {name} differs from the snapshot")
+            wheel = locked
+        else:
+            if self.context.target != ResolutionTarget.current():
+                raise CandidateUnavailable("Git sources must be built on the target interpreter")
+            wheel = prepare_git(reference, self.client, name)
+        filename = WheelName.parse(wheel.filename)
+        if filename is None or self.host.preference(filename.tags) is None:
+            raise CandidateUnavailable(f"Git source generated an incompatible wheel: {wheel.filename}")
+        return WheelCandidate(
+            name, BitPackedVersion(filename.version), direct_url=declaration,
+            wheel=wheel, _client=self.client, _context=self.context,
+        )
 
     def _fetch_candidates(self, name: str) -> list[Candidate]:
         if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name):

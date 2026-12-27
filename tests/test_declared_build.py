@@ -1,6 +1,7 @@
 import hashlib
 import io
 import json
+import os
 import shutil
 import subprocess
 import tarfile
@@ -11,8 +12,10 @@ from venv import EnvBuilder
 import pytest
 from evok_build import Builder, backend
 
+from evok.artifact_cache import ArtifactCache
 from evok.cli import main
 from evok.declared_build import BuildError, install_declared_editable
+from evok.project_env import ProjectEnvironments
 from evok.resolver import ResolutionError
 from evok.wheel_install import execute_wheel_install, plan_wheel_install
 
@@ -350,6 +353,78 @@ def test_zip_source_requires_a_matching_root(wheel_index, tmp_path, capsys):
     assert main(["lock", str(tmp_path), "--index-url", wheel_index.url]) == 1
     assert "Unsupported source distribution member" in capsys.readouterr().err
     assert not (tmp_path / "evok.lock").exists()
+
+
+def test_git_source_dependency_locks_and_replays(wheel_index, tmp_path, capsys):
+    source = tmp_path / "source with spaces"
+    _project(source, "from evok_build.backend import build_wheel\n")
+
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(source), *args], text=True).strip()
+
+    git("init", "--template=")
+    git("add", "pyproject.toml", "backend", "src")
+    git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+        "-c", "commit.gpgsign=false", "commit", "-m", "fixture")
+    commit = git("rev-parse", "HEAD")
+    origin = source.as_uri()
+    root = tmp_path / "consumer"
+    root.mkdir()
+    manifest = root / "pyproject.toml"
+    manifest.write_text(
+        '[project]\nname = "consumer"\n'
+        f'dependencies = {json.dumps([f"example @ git+{origin}@{commit}"])}\n',
+        encoding="utf-8",
+    )
+
+    assert main(["lock", str(root), "--index-url", wheel_index.url]) == 0
+    lock = root / "evok.lock"
+    snapshot = lock.read_bytes()
+    record = json.loads(snapshot)
+    assert record["version"] == 9
+    (wheel,) = record["wheels"]
+    digest = wheel["source"]["sha256"]
+    assert len(digest) == 64
+    assert wheel["source"] == {"url": origin, "commit": commit, "sha256": digest}
+
+    source.rename(tmp_path / "unavailable")
+    wheel_index.requests.clear()
+    assert main(["sync", str(root)]) == 0
+    assert main(["env", "verify", "--project", str(root)]) == 0
+    assert lock.read_bytes() == snapshot
+    assert not wheel_index.requests
+    active = ProjectEnvironments(root).active()
+    assert active is not None
+    location, = active.rglob("example-1.0.dist-info/direct_url.json")
+    assert json.loads(location.read_bytes()) == {
+        "url": origin, "vcs_info": {"vcs": "git", "commit_id": commit},
+    }
+    python = active / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    subprocess.run([python, "-I", "-c", "import example; assert example.VALUE == 1"], check=True)
+
+    original = manifest.read_bytes()
+    manifest.write_bytes(original.replace(commit.encode(), b"0" * 40))
+    assert main(["sync", str(root)]) == 1
+    assert "stale" in capsys.readouterr().err
+    assert lock.read_bytes() == snapshot
+    manifest.write_bytes(original)
+
+    wheel["source"]["commit"] = "0" * 40
+    lock.write_text(json.dumps(record), encoding="utf-8")
+    assert main(["sync", str(root)]) == 1
+    assert "Locked Git source changed" in capsys.readouterr().err
+    lock.write_bytes(snapshot)
+    assert ProjectEnvironments(root).active() == active
+
+    fresh = tmp_path / "fresh"
+    fresh.mkdir()
+    (fresh / "pyproject.toml").write_bytes(original)
+    (fresh / "evok.lock").write_bytes(snapshot)
+    cached = ArtifactCache().directory / f"{wheel['sha256']}.whl"
+    cached.write_bytes(b"corrupt cache entry")
+    assert main(["sync", str(fresh)]) == 1
+    assert "absent from the artifact cache" in capsys.readouterr().err
+    assert ProjectEnvironments(fresh).active() is None
 
 
 @pytest.mark.parametrize("editable", [False, True])
