@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.15.1
+
+- Reject ambiguous core metadata and invalid Python requirements in local
+  wheel and source distribution publication plans.
+
 ## 0.15.0
 
 - Select a unique compatible named lock entry with `--lock-target @host`.
