@@ -6,17 +6,46 @@ import re
 import stat
 import tarfile
 import zipfile
+from email.parser import Parser
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from evok.declared_build import _sdist_metadata
 from evok.filesystem import is_redirect, open_regular
 from evok.index import _wheel_metadata
-from evok.metadata import _request_scope, _validate_index_url, parse_metadata_bytes
+from evok.metadata import _request_scope, _validate_index_url
 from evok.pep440 import BitPackedVersion, SpecifierSet
 from evok.project import Project
 from evok.resolver import Requirement, canonical_name
 from evok.wheel_install import plan_wheel_install
+
+
+def _validate_metadata(metadata: bytes, kind: str, name: str, version: BitPackedVersion) -> None:
+    headers = Parser().parsestr(metadata.decode("utf-8"), headersonly=True)
+    required = ("Metadata-Version", "Name", "Version")
+    for field in required:
+        if len(headers.get_all(field, ())) != 1:
+            raise ValueError(f"{kind} must declare {field} exactly once")
+
+    metadata_version = headers["Metadata-Version"]
+    if not re.fullmatch(r"[12]\.[0-9]+", metadata_version):
+        raise ValueError(f"{kind} lacks a supported Metadata-Version")
+    dynamic = {field.strip().lower() for field in headers.get_all("Dynamic", ())}
+    if dynamic.intersection(field.lower() for field in required):
+        raise ValueError(f"{kind} cannot mark project identity or Metadata-Version as Dynamic")
+
+    if canonical_name(headers["Name"]) != name or BitPackedVersion(headers["Version"]) != version:
+        raise ValueError(f"{kind} metadata differs from the selected project")
+    python_requirements = headers.get_all("Requires-Python", ())
+    if len(python_requirements) > 1:
+        raise ValueError(f"{kind} declares Requires-Python more than once")
+    if python_requirements:
+        requirement, = python_requirements
+        if not requirement.strip():
+            raise ValueError(f"{kind} has an empty Requires-Python")
+        SpecifierSet(requirement)
+    if any(Requirement.parse(value).url is not None for value in headers.get_all("Requires-Dist", ())):
+        raise ValueError(f"{kind} has a direct URL dependency")
 
 
 def plan_publish(project: Project, directory: Path, publish_url: str) -> dict:
@@ -65,15 +94,7 @@ def plan_publish(project: Project, directory: Path, publish_url: str) -> dict:
             ):
                 raise ValueError(f"Artifact changed during verification: {artifact.name}")
 
-        parsed = parse_metadata_bytes(metadata)
-        if canonical_name(parsed.name) != name or BitPackedVersion(parsed.version) != version:
-            raise ValueError(f"{kind} metadata differs from the selected project")
-        if not re.fullmatch(r"\d+\.\d+", parsed.raw_headers.get("Metadata-Version", "")):
-            raise ValueError(f"{kind} lacks a valid Metadata-Version")
-        if parsed.requires_python:
-            SpecifierSet(parsed.requires_python)
-        if any(Requirement.parse(value).url is not None for value in parsed.requires_dist):
-            raise ValueError(f"{kind} has a direct URL dependency")
+        _validate_metadata(metadata, kind, name, version)
         records.append({
             "kind": kind, "filename": artifact.name, "bytes": before.st_size, "sha256": sha256,
         })

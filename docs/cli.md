@@ -358,6 +358,8 @@ Inspect the built wheel and `.tar.gz` source distribution in the project's
 `dist` directory, or select another directory with `--dist`. The command
 requires one of each artifact, verifies that their names and versions match
 the project, and prints a JSON plan with each file's size and SHA-256 digest.
+It rejects ambiguous identity headers, an invalid Python requirement, and
+direct URL dependencies in either artifact's core metadata.
 The wheel must be compatible with the current interpreter so Evok can
 verify its installation records. The command makes no network requests.
 Set `--publish-url` to record a different HTTPS or loopback HTTP endpoint
