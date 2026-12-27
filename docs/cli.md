@@ -274,9 +274,12 @@ resolution or backend execution and writes no artifacts or receipt. Artifact
 filenames, included files, and hook-provided requirements are determined when
 the backend runs.
 
-The receipt records the backend, interpreter and platform, project manifest
-digest, selected build wheel digests, artifact digests, and verification.
-Config keys are recorded without their values. When a build requirement
+The receipt records the backend, in-tree backend paths, interpreter and
+platform, project manifest digest, artifact digests, and verification.
+Each artifact records digests for the bootstrap wheels and the final build
+environment. The sdist also records a sorted inventory of archived file
+paths and their SHA-256 digests. Config keys are recorded without their
+values. When a build requirement
 has a workspace source, Evok builds its wheel before installing it into the
 isolated environment. Bootstrap, hook-provided, and transitive requirements
 use the same workspace and index source policy. For example, to build a
