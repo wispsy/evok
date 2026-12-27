@@ -155,7 +155,7 @@ def _archive_members(archive):
             )
 
 
-def _extract(content: bytes, filename: str, destination: Path, *, source_archive: bool = True) -> Path:
+def _extract(content: bytes, filename: str, destination: Path, *, require_pkg_info: bool = True) -> Path:
     is_zip = filename.endswith(".zip")
     root = filename[:-4] if is_zip else filename.removesuffix(".tar.gz")
     members = set()
@@ -193,7 +193,7 @@ def _extract(content: bytes, filename: str, destination: Path, *, source_archive
     except (tarfile.TarError, zipfile.BadZipFile, zlib.error, OSError, NotImplementedError) as error:
         raise BuildError(f"Cannot safely extract source distribution {filename}: {error}") from error
     project = destination / root
-    for required in (("PKG-INFO", "pyproject.toml") if source_archive else ("pyproject.toml",)):
+    for required in (("PKG-INFO", "pyproject.toml") if require_pkg_info else ("pyproject.toml",)):
         if not (project / required).is_file():
             raise BuildError(f"Source distribution {filename} lacks {required}")
     return project
@@ -208,7 +208,7 @@ def prepare_git(reference: GitReference, client: PyPISimpleClient, name: str) ->
         with tempfile.TemporaryDirectory(prefix="evok-git-source-") as temporary:
             state = Path(temporary).resolve()
             content = archive_commit(reference, state, limit=_ARCHIVE_LIMIT)
-            directory = _extract(content, "source.tar.gz", state / "unpacked", source_archive=False)
+            directory = _extract(content, "source.tar.gz", state / "unpacked", require_pkg_info=False)
             project, _, backend_path = _load_backend(directory)
             artifact, identity, _, _ = _build(
                 project, state / "build", client.index_url, backend_path, "wheel", None,

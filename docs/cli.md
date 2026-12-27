@@ -168,6 +168,24 @@ missing, refresh the lock to rebuild it. Arbitrary backend outputs are
 not guaranteed to be byte-identical across builds. Sources are built on
 the target interpreter.
 
+### Git dependencies
+
+Use a direct requirement with a full 40-character lowercase commit ID,
+for example `example @ git+https://example.org/team/example.git@<commit>`.
+Evok also accepts an absolute `git+file:///` URL for a local repository.
+Locking requires Git and a repository with `pyproject.toml` at its root.
+Evok stages the commit with `git archive`, checks the source archive, and
+builds the wheel through the declared PEP 517 backend. This supports
+credential-free HTTPS and local repositories. Branches, tags, repository
+subdirectories, symlinks, and submodules are outside this contract.
+
+Git dependencies use lock schema 9. The lock records the repository URL,
+commit ID, source archive hash, build dependency hashes, and exact wheel
+and metadata hashes. Sync uses the verified cached wheel even when the
+repository is unavailable. Run `ev lock` with the commit available to
+rebuild a missing cache entry. Installation records the commit in
+`direct_url.json`.
+
 ### Locked declared editables
 
 Workspaces install selected projects editably. A selected project with a

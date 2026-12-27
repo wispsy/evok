@@ -27,7 +27,9 @@ class GitReference:
             any(ord(char) <= 32 or ord(char) == 127 for char in url)
             or "\\" in url or "?" in url or "#" in url or parts.username is not None
             or (parts.scheme == "https" and not parts.hostname)
-            or (parts.scheme == "file" and (parts.netloc or not parts.path.startswith("/")))
+            or (parts.scheme == "file" and (
+                not url.startswith("file:///") or parts.netloc or parts.path.startswith("//")
+            ))
             or parts.scheme not in ("https", "file")
         ):
             raise ValueError("Git sources require a credential-free HTTPS or local file URL")

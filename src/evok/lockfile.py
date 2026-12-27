@@ -31,7 +31,7 @@ from evok.pep440 import BitPackedVersion
 from evok.project import Project
 from evok.project_env import _ENV_NAME, ProjectEnvironments, environment_lease
 from evok.project_files import project_mutex, replace_project_file
-from evok.resolver import canonical_name
+from evok.resolver import Requirement, canonical_name
 from evok.targets import LockedTarget, ResolutionTarget, TargetContext
 from evok.wheel_tags import HostTags, WheelName
 from evok.workspace import Workspace
@@ -337,6 +337,12 @@ class Lockfile:
             or not self._matches_requirements(inputs)
         ):
             raise ValueError("evok.lock is stale for this project; run ev lock")
+        git_requirements = {
+            requirement.name: GitReference.parse(requirement.url)
+            for declaration in inputs.requirements if "git+" in declaration
+            if (requirement := Requirement.for_current_environment(declaration, applies=context.applies))
+            and requirement.url and requirement.url.startswith("git+")
+        }
         for wheel in self.wheels:
             filename = WheelName.parse(wheel.filename)
             if filename is None:
@@ -353,6 +359,14 @@ class Lockfile:
                 or inputs.directory_sources.get(name) != directory
             ):
                 raise ValueError(f"evok.lock has an incompatible source for {name}; run ev lock")
+            expected_git = git_requirements.pop(name, None)
+            if expected_git is not None and (
+                not isinstance(wheel, SourceWheelFile) or not isinstance(wheel.source, GitBuildSource)
+                or wheel.source.reference != expected_git
+            ):
+                raise ValueError(f"Locked Git source changed for {name}; run ev lock")
+        if git_requirements:
+            raise ValueError(f"Git sources are missing from evok.lock: {', '.join(sorted(git_requirements))}")
         return inputs
 
     def _check_host(self) -> None:

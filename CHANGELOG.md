@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.13.0
+
+- Lock Git dependencies from credential-free HTTPS or local repositories at
+  full commit IDs. Build with the declared backend, record the commit and
+  artifact hashes in lock schema 9, and replay the verified wheel offline.
+  Installed distribution metadata records the Git origin and commit.
+
 ## 0.12.0
 
 - Resolve wheels and source archives from HTML Simple indexes alongside JSON
