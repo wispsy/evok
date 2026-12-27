@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.16.0
+
+- Reuse verified wheel and source archive output when a declared source-only
+  Evok Build backend matches the installed implementation and caching is requested.
+
 ## 0.15.1
 
 - Reject ambiguous core metadata and invalid Python requirements in local

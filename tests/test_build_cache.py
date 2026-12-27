@@ -1,6 +1,14 @@
+import hashlib
 import json
+import shutil
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
-from evok.build_cache import build_native_cached
+import evok_build
+
+from evok.build_cache import build_declared_cached, build_native_cached
 from evok.cli import main
 
 
@@ -52,3 +60,94 @@ def test_native_cache_rebuilds_when_inputs_or_cached_bytes_change(tmp_path, monk
     assert [item.cache for item in changed_backend.artifacts] == ["miss", "miss"]
     assert changed_backend.artifacts[0].sha256 == changed_metadata.artifacts[0].sha256
     assert changed_backend.artifacts[0].input_sha256 != changed_metadata.artifacts[0].input_sha256
+
+
+def test_declared_cache_matches_independent_hooks_and_recovers(tmp_path, monkeypatch):
+    cache = tmp_path / "cache"
+    monkeypatch.setenv("EVOK_CACHE_DIR", str(cache))
+    project = tmp_path / "project"
+    package = project / "src" / "example"
+    package.mkdir(parents=True)
+    source = package / "__init__.py"
+    source.write_text("value = 1\n", encoding="utf-8")
+    vendored = project / "vendor" / "evok_build"
+    shutil.copytree(
+        Path(evok_build.__file__).parent, vendored,
+        ignore=shutil.ignore_patterns("__pycache__"),
+    )
+    (project / "pyproject.toml").write_text(
+        '[project]\nname = "example"\nversion = "1.0"\n'
+        '[build-system]\nrequires = []\nbuild-backend = "evok_build.backend"\n'
+        'backend-path = ["vendor"]\n[tool.evok-build]\nsource-include = ["vendor/**"]\n',
+        encoding="utf-8",
+    )
+    independent = tmp_path / "independent"
+    independent.mkdir()
+    subprocess.run(
+        [sys.executable, "-I", "-B", "-c", """
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from evok_build.backend import build_sdist, build_wheel, prepare_metadata_for_build_wheel
+output = Path(sys.argv[2])
+prepared = output / "prepared"
+prepared.mkdir()
+metadata = prepare_metadata_for_build_wheel(prepared)
+build_wheel(output, metadata_directory=prepared / metadata)
+build_sdist(output)
+""", str(vendored.parent), str(independent)],
+        cwd=project, check=True, timeout=30,
+    )
+
+    def build(name):
+        return build_declared_cached(
+            project, tmp_path / name, index_url="https://index.example.test/simple/",
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        reports = tuple(executor.map(build, ("first", "second")))
+    for first, second in zip(*(report.artifacts for report in reports), strict=True):
+        assert {first.cache, second.cache} == {"miss", "hit"}
+        assert first.path.read_bytes() == second.path.read_bytes()
+        assert first.path.read_bytes() == (independent / first.path.name).read_bytes()
+
+    receipt = tmp_path / "declared.json"
+    args = ["build", str(project), "--backend", "declared", "--cache", "--receipt", str(receipt)]
+    assert main(args) == 0
+    report = json.loads(receipt.read_bytes())
+    assert report["backend"] == "evok_build.backend"
+    assert report["backend_paths"] == ["vendor"]
+    assert [item["cache"] for item in report["artifacts"]] == ["hit", "hit"]
+    assert all(item["bootstrap_requirements"] == [] for item in report["artifacts"])
+    assert "src/example/__init__.py" in dict(report["artifacts"][1]["source_files"])
+
+    wheel, source_archive = report["artifacts"]
+    stored_wheel = cache / "builds" / wheel["input_sha256"] / wheel["filename"]
+    stored_wheel.write_bytes(b"corrupt")
+    (cache / "builds" / source_archive["input_sha256"] / "receipt.json").unlink()
+    repaired = build("repaired")
+    assert [item.cache for item in repaired.artifacts] == ["miss", "miss"]
+    assert [item.sha256 for item in repaired.artifacts] == [wheel["sha256"], source_archive["sha256"]]
+
+    source.write_text("value = 2\n", encoding="utf-8")
+    changed = build("changed")
+    assert [item.cache for item in changed.artifacts] == ["miss", "miss"]
+    assert changed.artifacts[0].sha256 != repaired.artifacts[0].sha256
+
+    with (vendored / "backend.py").open("a", encoding="utf-8") as backend:
+        backend.write("\n# Different declared source\n")
+    assert main(args) == 0
+    assert [item["cache"] for item in json.loads(receipt.read_bytes())["artifacts"]] == [
+        "disabled", "disabled",
+    ]
+
+    shutil.rmtree(vendored / "__pycache__", ignore_errors=True)
+    unqualified = tuple(
+        (path.name, hashlib.sha256(path.read_bytes()).hexdigest())
+        for path in sorted(vendored.glob("*.py"))
+    )
+    monkeypatch.setattr("evok.build_cache._backend_fingerprint", lambda: unqualified)
+    assert main(args) == 0
+    assert [item["cache"] for item in json.loads(receipt.read_bytes())["artifacts"]] == [
+        "disabled", "disabled",
+    ]

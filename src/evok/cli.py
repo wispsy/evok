@@ -144,12 +144,13 @@ def cmd_build_declared(args: argparse.Namespace, directory: Path, dist: Path) ->
     import subprocess
     import zipfile
 
+    from evok.build_cache import build_declared_cached
     from evok.declared_build import build_declared, preview_declared
     from evok.project_files import replace_project_file
     from evok.resolver import ResolutionError
 
     try:
-        if args.workspace or args.package or args.target or args.zipapp or args.cache:
+        if args.workspace or args.package or args.target or args.zipapp:
             raise ValueError("Declared builds produce a single project's wheel and sdist")
         settings = {}
         for setting in args.config_setting:
@@ -167,8 +168,11 @@ def cmd_build_declared(args: argparse.Namespace, directory: Path, dist: Path) ->
             if args.receipt:
                 raise ValueError("--receipt requires executing the declared build")
             print(preview_declared(directory, dist, config_keys=tuple(sorted(settings))))
+            if args.cache:
+                print("Cache reuse requires a matching source-only Evok Build backend.")
             return 0
-        receipt = build_declared(
+        build = build_declared_cached if args.cache else build_declared
+        receipt = build(
             directory, dist, index_url=args.index_url, config_settings=settings or None
         )
         if args.receipt:
@@ -798,7 +802,7 @@ def main(argv: list[str] | None = None, *, _selected: bool = False) -> int:
     p_build.add_argument("path", nargs="?", default=".", help="Project directory")
     p_build.add_argument("--dist", help="Output directory")
     p_build.add_argument("--backend", choices=("native", "declared"), default="native")
-    p_build.add_argument("--cache", action="store_true", help="Reuse verified native build artifacts")
+    p_build.add_argument("--cache", action="store_true", help="Reuse verified Evok Build artifacts")
     p_build.add_argument("--config-setting", action="append", default=[], metavar="KEY=VALUE")
     p_build.add_argument("--index-url", default="https://pypi.org/simple/")
     p_build.add_argument("--receipt", type=Path, help="Write a verified declared build receipt")
