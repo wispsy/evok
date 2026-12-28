@@ -7,6 +7,8 @@
   and Windows.
 - Include hook configuration in cache identities for qualified Evok Build
   declared builds. Receipts record the configuration keys.
+- Upload a verified wheel and source distribution with the explicit
+  `ev publish --upload` mode and an index API token.
 
 ## 0.17.0
 

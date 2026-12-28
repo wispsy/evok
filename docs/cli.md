@@ -381,8 +381,16 @@ It rejects ambiguous identity headers, an invalid Python requirement, and
 direct URL dependencies in either artifact's core metadata.
 The wheel must be compatible with the current interpreter so Evok can
 verify its installation records. The command makes no network requests.
-Set `--publish-url` to record a different HTTPS or loopback HTTP endpoint
-in the plan. Uploads continue through the package's publishing workflow.
+Set `--publish-url` to select an HTTPS or loopback HTTP endpoint. The
+default is PyPI's upload endpoint.
+
+Use `ev publish [directory] --upload` with `EVOK_PUBLISH_TOKEN` set to the
+selected index's API token. Evok validates both local files before it sends
+either one. The command uses the legacy multipart upload API and returns the
+same JSON report with an `uploaded` list after both files succeed. The
+endpoint must accept uploads directly. Evok stops on a redirect or other
+failure and lists any files already confirmed by the server. Check the
+index before retrying an interrupted or partial upload.
 
 ### `ev scan [directory]`
 Audit your project's codebase using AST analysis to check for missing and dead dependencies.
