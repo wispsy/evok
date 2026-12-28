@@ -7,6 +7,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from evok.venv_paths import python_path
+
 
 def main() -> None:
     with tempfile.TemporaryDirectory(prefix="evok-managed-python-") as temporary:
@@ -38,6 +40,18 @@ def main() -> None:
         assert Path(executable).is_relative_to(root / "pythons")
         ev("python", "install", "3.11.18", "--offline")
         assert ev("python", "list").stdout.strip() == installation
+        ev("venv", f"--python{version}")
+        ev("venv", "--python", version, "alternate environment")
+        for destination in (project / ".venv", project / "alternate environment"):
+            identity = subprocess.check_output([
+                str(python_path(destination)), "-I", "-c",
+                ("import json, platform, sys; "
+                 "print(json.dumps([platform.python_version(), sys.prefix, sys.base_prefix]))"),
+            ], text=True, timeout=30)
+            runtime_version, prefix, base = json.loads(identity)
+            assert runtime_version == version
+            assert Path(prefix).resolve() == destination.resolve()
+            assert Path(base).resolve() == (root / "pythons" / version).resolve()
 
         (project / "pyproject.toml").write_text(
             '[project]\nname = "managed-qualification"\nrequires-python = "==3.11.18"\n',
