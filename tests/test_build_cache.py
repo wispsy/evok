@@ -7,9 +7,11 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import evok_build
+from evok_build import Builder
 
 from evok.build_cache import build_declared_cached, build_native_cached
 from evok.cli import main
+from evok.declared_build import build_declared
 
 
 def test_native_cache_rebuilds_when_inputs_or_cached_bytes_change(tmp_path, monkeypatch):
@@ -151,3 +153,59 @@ build_sdist(output)
     assert [item["cache"] for item in json.loads(receipt.read_bytes())["artifacts"]] == [
         "disabled", "disabled",
     ]
+
+
+def test_declared_cache_checks_the_selected_pinned_backend(wheel_index, tmp_path, monkeypatch):
+    backend = tmp_path / "backend"
+    shutil.copytree(
+        Path(evok_build.__file__).parent, backend / "src/evok_build",
+        ignore=shutil.ignore_patterns("__pycache__"),
+    )
+    (backend / "pyproject.toml").write_text('[project]\nname="evok-build"\nversion="0.2.2"\n')
+    builder = Builder(backend)
+    wheel = builder.execute(builder.plan("wheel"), tmp_path / "backend-dist")
+    wheel_url = wheel_index.offer("evok-build", wheel.path.name, wheel.path.read_bytes())
+    dependency = (wheel.path.name, wheel.sha256)
+    monkeypatch.setattr("evok.build_cache._QUALIFIED_BACKEND_WHEEL", dependency)
+
+    project = tmp_path / "project"
+    package = project / "src/example"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("value = 1\n")
+    manifest = project / "pyproject.toml"
+    pinned = (
+        '[project]\nname="example"\nversion="1.0"\n[build-system]\n'
+        'requires=["evok-build==0.2.2"]\nbuild-backend="evok_build.backend"\n'
+    )
+    manifest.write_text(pinned)
+
+    cold = build_declared_cached(project, tmp_path / "cold", index_url=wheel_index.url)
+    assert wheel_url in wheel_index.requests
+    warm = build_declared_cached(project, tmp_path / "warm", index_url=wheel_index.url)
+    independent = build_declared(project, tmp_path / "independent", index_url=wheel_index.url)
+    native = build_native_cached(project, tmp_path / "native")
+    assert cold.backend_paths == warm.backend_paths == ()
+    for miss, hit, uncached, other in zip(
+        cold.artifacts, warm.artifacts, independent.artifacts, native.artifacts, strict=True,
+    ):
+        assert (miss.cache, hit.cache, uncached.cache, other.cache) == (
+            "miss", "hit", "disabled", "miss",
+        )
+        assert miss.input_sha256 == hit.input_sha256 != other.input_sha256
+        assert miss.requirements == hit.bootstrap_requirements == uncached.requirements == (dependency,)
+        assert miss.path.read_bytes() == hit.path.read_bytes() == uncached.path.read_bytes()
+
+    # A new artifact at the same index version cannot hit the old cache entry.
+    (backend / "src/evok_build/__init__.py").write_text("# Different backend wheel\n")
+    rebuilt = builder.execute(builder.plan("wheel"), tmp_path / "rebuilt")
+    wheel_index.files.clear()
+    wheel_index.offer("evok-build", rebuilt.path.name, rebuilt.path.read_bytes())
+    changed = build_declared_cached(project, tmp_path / "changed", index_url=wheel_index.url)
+    assert [item.cache for item in changed.artifacts] == ["disabled", "disabled"]
+    assert all(item.requirements == ((rebuilt.path.name, rebuilt.sha256),) for item in changed.artifacts)
+
+    wheel_index.files.clear()
+    wheel_index.offer("evok-build", wheel.path.name, wheel.path.read_bytes())
+    manifest.write_text(pinned.replace("==", ">="))
+    floating = build_declared_cached(project, tmp_path / "floating", index_url=wheel_index.url)
+    assert [item.cache for item in floating.artifacts] == ["disabled", "disabled"]
