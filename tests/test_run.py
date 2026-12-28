@@ -1,6 +1,9 @@
 import json
+import os
 import shutil
+import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -419,3 +422,178 @@ def test_tool_run_replays_offline_and_ignores_the_project(wheel_index, tmp_path,
     assert not wheel_index.requests
     assert not (project / "evok.lock").exists()
     assert not (project / ".evok").exists()
+
+
+@pytest.fixture
+def managed_tool_paths(tmp_path, monkeypatch):
+    root = tmp_path / "tool data"
+    bin_dir = tmp_path / "tool bin"
+    monkeypatch.setenv("EVOK_TOOL_DIR", str(root))
+    monkeypatch.setenv("EVOK_TOOL_BIN_DIR", str(bin_dir))
+    monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ.get("PATH", os.defpath))
+    return root, bin_dir
+
+
+def _wrapper(bin_dir, name):
+    return bin_dir / (name + ".exe" if os.name == "nt" else name)
+
+
+def test_managed_tool_wrappers_upgrade_and_rollback(
+    managed_tool_paths, wheel_index, tmp_path, capfd, monkeypatch,
+):
+    root, bin_dir = managed_tool_paths
+    caller = tmp_path / "caller"
+    caller.mkdir()
+    (caller / "pyproject.toml").write_text(
+        '[project]\nname = "caller"\ndependencies = ["unavailable"]\n', encoding="utf-8",
+    )
+    (caller / ".python-version").write_text("invalid!\n", encoding="utf-8")
+    (caller / "project_only.py").touch()
+    monkeypatch.chdir(caller)
+    monkeypatch.setenv("PYTHONPATH", str(caller))
+    monkeypatch.setenv("PYTHONHOME", str(caller / "missing"))
+    source = (
+        "import importlib.util, json, os, sys\n"
+        "from importlib.metadata import version\n"
+        "from pathlib import Path\n"
+        "def main():\n"
+        "    assert Path(sys.prefix) == Path(os.environ['VIRTUAL_ENV'])\n"
+        "    assert importlib.util.find_spec('project_only') is None\n"
+        "    print(json.dumps([Path.cwd().name, version('managed-demo'),"
+        " version('managed-dep'), sys.argv[1:]]))\n"
+        "    return 7\n"
+    )
+    wheel_index.add("managed-dep", "1.0")
+    wheel_index.add("managed-demo", "1.0", ["managed-dep==1.0"], module_source=source)
+    assert main(["tool", "list"]) == 0
+    assert capfd.readouterr().out == "No tools installed.\n"
+    assert not root.exists()
+    assert main(["tool", "install", "--index-url", wheel_index.url, "managed-demo"]) == 0
+    capfd.readouterr()
+
+    wrapper = _wrapper(bin_dir, "managed-demo")
+    assert Path(shutil.which("managed-demo")).resolve() == wrapper.resolve()
+    original = wrapper.read_bytes()
+    arguments = ["--flag", "two words", "", 'a"b', "a&b|c^d!e%f", "trailing \\"]
+
+    def check(version):
+        result = subprocess.run([str(wrapper), *arguments], capture_output=True, text=True, check=False)
+        assert (result.returncode, result.stderr) == (7, "")
+        assert json.loads(result.stdout) == ["caller", version, version, arguments]
+
+    check("1.0")
+    wheel_index.add("managed-dep", "2.0")
+    wheel_index.add("managed-demo", "2.0", ["managed-dep==2.0"], module_source=source)
+    assert main(["tool", "upgrade", "Managed_Demo"]) == 0
+    assert wrapper.read_bytes() == original
+    check("2.0")
+    assert main(["tool", "upgrade", "managed-demo"]) == 0
+    capfd.readouterr()
+    wheel_index.requests.clear()
+    wheel_index.files.clear()
+    wheel_index.responses.clear()
+    shutil.rmtree(tmp_path / "artifact-cache")
+    assert main(["tool", "rollback", "managed-demo"]) == 0
+    capfd.readouterr()
+    check("1.0")
+    assert main(["tool", "list"]) == 0
+    assert capfd.readouterr().out.splitlines() == ["managed-demo 1.0", f"  {wrapper}"]
+    assert not wheel_index.requests
+    assert not (caller / "evok.lock").exists()
+    assert not (caller / ".evok").exists()
+
+
+def test_managed_tool_collision_and_scoped_removal(
+    managed_tool_paths, wheel_index, tmp_path, capfd,
+):
+    root, bin_dir = managed_tool_paths
+    script = "#!python\nprint('shared executable')\n"
+    wheel_index.add("first-tool", "1.0", scripts={"shared": script})
+    wheel_index.add("second-tool", "1.0")
+    wheel_index.add("third-tool", "1.0", scripts={"shared": script})
+    install = ["tool", "install", "--index-url", wheel_index.url]
+    bin_dir.mkdir()
+    external = bin_dir / "SHARED.cmd" if os.name == "nt" else bin_dir / "SHARED"
+    external.write_text("foreign", encoding="utf-8")
+    assert main([*install, "first-tool"]) == 1
+    assert "collides with a file" in capfd.readouterr().err
+    assert external.read_text(encoding="utf-8") == "foreign"
+    assert not _wrapper(bin_dir, "first-tool").exists()
+    external.unlink()
+    assert main([*install, "first-tool"]) == 0
+    assert main([*install, "second-tool"]) == 0
+    other = _wrapper(bin_dir, "second-tool")
+    other_bytes = other.read_bytes()
+    assert main([*install, "third-tool"]) == 1
+    assert "already owned by another tool" in capfd.readouterr().err
+    assert not _wrapper(bin_dir, "third-tool").exists()
+
+    wheel_index.add("first-tool", "2.0", scripts={"second-tool": script})
+    assert main(["tool", "upgrade", "first-tool"]) == 1
+    assert "already owned by another tool" in capfd.readouterr().err
+    wheel_index.add("first-tool", "3.0", ["not-available"])
+    wheel_index.files["first-tool"] = wheel_index.files["first-tool"][-1:]
+    assert main(["tool", "upgrade", "first-tool"]) == 1
+    capfd.readouterr()
+    assert main(["tool", "list"]) == 0
+    assert "first-tool 1.0" in capfd.readouterr().out
+    shared = _wrapper(bin_dir, "shared")
+    result = subprocess.run([str(shared)], capture_output=True, text=True, check=False)
+    assert (result.returncode, result.stdout.strip()) == (0, "shared executable")
+    shared.write_text("locally replaced", encoding="utf-8")
+
+    assert main(["tool", "run", "--index-url", wheel_index.url, "second-tool", "second-tool"]) == 0
+    one_shot = tmp_path / "artifact-cache" / "tools"
+    cache = sorted(one_shot.iterdir())
+    assert main(["tool", "remove", "FIRST_tool"]) == 0
+    assert not _wrapper(bin_dir, "first-tool").exists()
+    assert shared.read_text(encoding="utf-8") == "locally replaced"
+    assert other.read_bytes() == other_bytes
+    assert sorted(one_shot.iterdir()) == cache
+    assert len([path for path in (root / "g").iterdir() if path.is_dir()]) == 1
+    result = subprocess.run([str(other)], capture_output=True, text=True, check=False)
+    assert (result.returncode, result.stdout.strip()) == (0, "installed from a wheel")
+
+
+@pytest.mark.parametrize("committed", [False, True])
+def test_managed_tool_recovers_interrupted_upgrade(
+    committed, managed_tool_paths, wheel_index, monkeypatch,
+):
+    from evok import managed_tools
+
+    root, bin_dir = managed_tool_paths
+    script = "#!python\nprint('optional command')\n"
+    wheel_index.add("recover-tool", "1.0", scripts={"old-command": script})
+    assert main(["tool", "install", "--index-url", wheel_index.url, "recover-tool"]) == 0
+    wheel_index.add("recover-tool", "2.0", scripts={"new-command": script})
+    original = managed_tools._write
+
+    def interrupt(path, data):
+        if path.name != "installed.json" or committed:
+            original(path, data)
+        if path.name == "installed.json":
+            raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(managed_tools, "_write", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            main(["tool", "upgrade", "recover-tool"])
+    assert (root / "pending.json").is_file()
+    assert _wrapper(bin_dir, "old-command").is_file()
+    assert _wrapper(bin_dir, "new-command").is_file()
+
+    # Dispatch can continue against the committed view before management
+    # resumes and reconciles the wrapper files.
+    available = "new-command" if committed else "old-command"
+    result = subprocess.run(
+        [str(_wrapper(bin_dir, available))], capture_output=True, text=True, check=False,
+    )
+    assert (result.returncode, result.stdout.strip()) == (0, "optional command")
+    assert main(["tool", "list"]) == 0
+    assert not (root / "pending.json").exists()
+    assert _wrapper(bin_dir, "old-command").is_file() is not committed
+    assert _wrapper(bin_dir, "new-command").is_file() is committed
+    if committed:
+        assert main(["tool", "rollback", "recover-tool"]) == 0
+        assert _wrapper(bin_dir, "old-command").is_file()
+        assert not _wrapper(bin_dir, "new-command").exists()

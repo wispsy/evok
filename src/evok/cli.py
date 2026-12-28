@@ -446,6 +446,48 @@ def cmd_exec(args: argparse.Namespace) -> int:
     return result.returncode if result.returncode >= 0 else 128 - result.returncode
 
 
+def cmd_tool(args: argparse.Namespace) -> int:
+    """Manage user-wide isolated tool installations."""
+    import subprocess
+    import zipfile
+
+    from evok.managed_tools import ManagedTools
+    from evok.resolver import ResolutionError
+
+    if args.action == "run":
+        return cmd_exec(args)
+
+    store = ManagedTools()
+    try:
+        if args.action == "list":
+            bin_dir, tools = store.list()
+            if not tools:
+                print("No tools installed.")
+                return 0
+            for name, tool in sorted(tools.items()):
+                print(f"{name} {tool.current.version}")
+                for command in tool.current.commands:
+                    print(f"  {bin_dir / command}")
+            return 0
+        if args.action == "install":
+            version = store.install(args.distribution, index_url=args.index_url)
+            verb = "Installed"
+        elif args.action == "upgrade":
+            version = store.upgrade(args.distribution, index_url=args.index_url)
+            verb = "Upgraded"
+        elif args.action == "rollback":
+            version = store.rollback(args.distribution)
+            verb = "Restored"
+        else:
+            version = store.remove(args.distribution)
+            verb = "Removed"
+        print(f"{verb} {args.distribution} ({version.version})")
+    except (OSError, ResolutionError, TypeError, ValueError, subprocess.SubprocessError, zipfile.BadZipFile) as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def cmd_install(args: argparse.Namespace) -> int:
     """Install the current project's declared dependencies into an Evok environment."""
     import os
@@ -965,13 +1007,27 @@ def main(argv: list[str] | None = None, *, _selected: bool = False) -> int:
     p_exec.add_argument("target", help="Installed executable or Python module name")
     p_exec.add_argument("args", nargs=argparse.REMAINDER, help="Arguments passed to the tool")
 
-    p_tool = subparsers.add_parser("tool", help="Execute a package tool in isolation")
+    p_tool = subparsers.add_parser("tool", help="Run or manage isolated package tools")
     tool_actions = p_tool.add_subparsers(dest="action", required=True)
     p_tool_run = tool_actions.add_parser("run", help="Run an installed command from a named distribution")
     p_tool_run.add_argument("--index-url", default="https://pypi.org/simple/")
     p_tool_run.add_argument("distribution", help="Distribution name and optional version specifier")
     p_tool_run.add_argument("target", help="Command provided by the distribution")
     p_tool_run.add_argument("args", nargs=argparse.REMAINDER, help="Arguments passed to the tool")
+    tool_actions.add_parser("list", help="List user-wide installations and their wrappers")
+    for action, help_text in (
+        ("install", "Install a named distribution and expose its commands"),
+        ("upgrade", "Resolve a new installation using the saved requirement"),
+        ("rollback", "Restore the previous installation"),
+        ("remove", "Remove a tool and its executable wrappers"),
+    ):
+        managed = tool_actions.add_parser(action, help=help_text)
+        if action in {"install", "upgrade"}:
+            managed.add_argument("--index-url", help="Simple API index for the tool")
+        operand = "Distribution name and optional version specifier" if action == "install" else (
+            "Installed distribution name"
+        )
+        managed.add_argument("distribution", help=operand)
 
     # info
     subparsers.add_parser("info", help="Display runtime environment and filesystem capabilities")
@@ -985,7 +1041,9 @@ def main(argv: list[str] | None = None, *, _selected: bool = False) -> int:
         parser.print_help()
         return 0
 
-    manages_python = parsed.command in {"lock", "install", "sync", "run", "exec", "tool"}
+    manages_python = parsed.command in {"lock", "install", "sync", "run", "exec"} or (
+        parsed.command == "tool" and parsed.action in {"run", "install", "upgrade"}
+    )
     foreign = parsed.command == "lock" and (
         any(getattr(parsed, option) is not None for option in (
             "python", "platform", "arch", "implementation", "platform_version",
@@ -1026,7 +1084,7 @@ def main(argv: list[str] | None = None, *, _selected: bool = False) -> int:
         "cache": cmd_cache,
         "run": cmd_run,
         "exec": cmd_exec,
-        "tool": cmd_exec,
+        "tool": cmd_tool,
         "info": cmd_info,
     }
 

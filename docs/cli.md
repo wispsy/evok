@@ -726,6 +726,44 @@ runs of the same requirement. It does not consult the current project's
 lock or Python pin. A different requirement, interpreter, or index gets
 its own environment.
 
+### User-wide tools
+
+```sh
+ev tool install ruff
+ev tool list
+ruff check src
+ev tool upgrade ruff
+ev tool rollback ruff
+ev tool remove ruff
+```
+
+`ev tool install [--index-url URL] <distribution>` accepts a named requirement
+with optional extras and version constraints. Each tool has its own
+environment. Evok exposes the executable commands supplied by the distribution
+and puts their wrapper paths in `ev tool list`. Add the wrapper directory to
+your user `PATH`. The default is `~/.local/bin` on Linux and macOS and
+`%LOCALAPPDATA%\evok\tools\bin` on Windows.
+
+Set `EVOK_TOOL_DIR` to choose another store, and `EVOK_TOOL_BIN_DIR` before the
+first installation to choose its wrapper directory. By default the store is
+`$XDG_DATA_HOME/evok/tools` on Linux and macOS, with
+`~/.local/share/evok/tools` as the fallback. On Windows it is
+`%LOCALAPPDATA%\evok\tools`. The wrapper directory must support hard links.
+
+`ev tool upgrade [--index-url URL] <name>` resolves the saved requirement
+against its saved index unless you pass a different index. Use
+`ev --with-python <version-or-path> tool install ...` or the same global
+option with `tool upgrade` to select an interpreter. Both otherwise use the
+CLI's Python, independently of any project pin. Wrappers use the Python and
+Evok installation that created them to find and launch the active tool.
+
+Evok checks for collisions in the wrapper directory and activates an upgrade
+only after preparing its new environment and exposing the required wrappers.
+The next management command reconciles an interrupted change, and
+`ev tool rollback <name>` restores the previous verified installation.
+`ev tool remove <name>` removes that tool's installations and its owned
+wrappers, preserving files that have been replaced in the wrapper directory.
+
 ### `ev info`
 Display system details, Python runtime version, global cache path, and active reflink filesystem capability (`clonefile`, `ficlone`, or `hardlink`).
 
