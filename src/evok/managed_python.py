@@ -25,6 +25,7 @@ from evok.python_releases import (
     BUNDLED_RELEASES,
     HOST_VARIANTS,
     PythonRelease,
+    discover_releases,
     inventory_bytes,
     read_inventory,
     upstream_releases,
@@ -219,13 +220,20 @@ class ManagedPythons:
             )
 
     def install(self, version: str, *, offline: bool = False) -> InstalledPython:
-        if _host_variant() is None:
+        variant = _host_variant()
+        if variant is None:
             raise ValueError("Managed Python is unavailable for this platform or architecture")
-        candidates = tuple(
-            release for release in self.available() if version in (release.version, release.series)
-        )
+        candidates = self._matching(version)
+        if not candidates and not offline:
+            discovered = discover_releases(version, variant)
+            if discovered:
+                self._extend_inventory(discovered)
+                candidates = self._matching(version)
         if not candidates:
-            raise ValueError(f"Python {version} is unavailable in the managed Python inventory")
+            message = f"Python {version} is unavailable in the managed Python inventory"
+            if offline:
+                raise ValueError(f"{message} offline")
+            raise ValueError(f"{message}. For older bundles, use ev python refresh --tag YYYYMMDD")
         release = candidates[0]
         if not self._present():
             if offline:
@@ -245,7 +253,8 @@ class ManagedPythons:
                 executable = source / release.executable
                 digest = _digest(executable)
                 try:
-                    runtime = _inspect(executable)
+                    # A freshly extracted runtime can take longer to start than PATH candidates.
+                    runtime = _inspect(executable, timeout=30)
                 except (OSError, ValueError, subprocess.SubprocessError) as error:
                     raise ValueError(f"Cannot start verified Python {release.version}: {error}") from error
                 if runtime.version != release.version or runtime.identity[4:] != [
@@ -259,6 +268,11 @@ class ManagedPythons:
                 destination = self.root / release.version
                 source.rename(destination)
         return InstalledPython(release, destination / release.executable)
+
+    def _matching(self, version: str) -> tuple[PythonRelease, ...]:
+        return tuple(
+            release for release in self.available() if version in (release.version, release.series)
+        )
 
     def remove(self, version: str) -> None:
         release = next((release for release in self.available() if release.version == version), None)

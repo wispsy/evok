@@ -14,9 +14,13 @@ _RELEASE_URL = "https://github.com/astral-sh/python-build-standalone/releases/do
 _RELEASE_API = "https://api.github.com/repos/astral-sh/python-build-standalone/releases"
 _TAG = re.compile(r"[0-9]{8}")
 _VERSION = r"3\.(?:1[1-9]|[2-9][0-9])\.(?:0|[1-9][0-9]{0,3})"
+_SELECTOR = re.compile(r"3\.(?:1[1-9]|[2-9][0-9])(?:\.(?:0|[1-9][0-9]{0,3}))?")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _METADATA_LIMIT = 8 * 1024 * 1024
 _CACHE_LIMIT = 2 * 1024 * 1024
+_DISCOVERY_PAGE_SIZE = 5
+_DISCOVERY_PAGES = 5
+_GITHUB_JSON = "application/vnd.github+json"
 
 HOST_VARIANTS = {
     ("linux", "x86_64"): "x86_64-unknown-linux-gnu",
@@ -237,7 +241,7 @@ def upstream_releases(tag: str | None = None) -> tuple[PythonRelease, ...]:
     client = PyPISimpleClient()
     endpoint = "latest" if tag is None else f"tags/{tag}"
     data = client.read(
-        f"{_RELEASE_API}/{endpoint}", limit=_METADATA_LIMIT, accept="application/vnd.github+json",
+        f"{_RELEASE_API}/{endpoint}", limit=_METADATA_LIMIT, accept=_GITHUB_JSON,
     )
     try:
         releases = _release_records(client, json.loads(data), tag)
@@ -246,3 +250,50 @@ def upstream_releases(tag: str | None = None) -> tuple[PythonRelease, ...]:
     if not releases:
         raise ValueError("Upstream release contains no supported CPython archives with SHA-256")
     return releases
+
+
+def _matches_asset(asset: object, version: str, host_variant: str) -> bool:
+    if not isinstance(asset, dict) or not isinstance(asset.get("name"), str):
+        return False
+    match = _ASSET_NAME.fullmatch(asset["name"])
+    return (
+        match is not None
+        and match["variant"].removesuffix("-shared") == host_variant
+        and version in (match["version"], match["version"].rsplit(".", 1)[0])
+    )
+
+
+def discover_releases(version: str, host_variant: str) -> tuple[PythonRelease, ...]:
+    """Find a verified host release in recent upstream bundles."""
+    if not _SELECTOR.fullmatch(version):
+        return ()
+    client = PyPISimpleClient()
+    for page in range(1, _DISCOVERY_PAGES + 1):
+        url = f"{_RELEASE_API}?per_page={_DISCOVERY_PAGE_SIZE}&page={page}"
+        data = client.read(url, limit=2 * _METADATA_LIMIT, accept=_GITHUB_JSON)
+        try:
+            bundles = json.loads(data)
+            if not isinstance(bundles, list) or len(bundles) > _DISCOVERY_PAGE_SIZE:
+                raise ValueError("Expected a page of Python Build Standalone releases")
+            for bundle in bundles:
+                if (
+                    not isinstance(bundle, dict) or bundle.get("draft") is not False
+                    or bundle.get("prerelease") is not False
+                ):
+                    continue
+                assets = bundle.get("assets")
+                if isinstance(assets, list) and any(
+                    _matches_asset(asset, version, host_variant) for asset in assets
+                ):
+                    releases = _release_records(client, bundle)
+                    if any(
+                        release.host_variant == host_variant
+                        and version in (release.version, release.series)
+                        for release in releases
+                    ):
+                        return releases
+        except (TypeError, RecursionError) as error:
+            raise ValueError(f"Invalid upstream Python release metadata: {error}") from error
+        if len(bundles) < _DISCOVERY_PAGE_SIZE:
+            break
+    return ()
