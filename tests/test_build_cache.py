@@ -225,3 +225,39 @@ def test_declared_cache_checks_the_selected_pinned_backend(wheel_index, tmp_path
     manifest.write_text(pinned.replace("==", ">="))
     floating = build_declared_cached(project, tmp_path / "floating", index_url=wheel_index.url)
     assert [item.cache for item in floating.artifacts] == ["disabled", "disabled"]
+
+
+def test_declared_cache_verifies_the_entire_bootstrap_set(tmp_path, wheel_index, monkeypatch):
+    project = tmp_path / "project"
+    package = project / "src" / "example"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("value = 1\n", encoding="utf-8")
+    backend = project / "vendor" / "evok_build"
+    shutil.copytree(Path(evok_build.__file__).parent, backend, ignore=shutil.ignore_patterns("__pycache__"))
+    manifest = project / "pyproject.toml"
+    manifest.write_text(
+        '[project]\nname="example"\nversion="1.0"\n'
+        '[build-system]\nrequires=["Packaging == 26.4"]\nbuild-backend="evok_build.backend"\n'
+        'backend-path=["vendor"]\n[tool.evok-build]\nsource-include=["vendor/**"]\n',
+        encoding="utf-8",
+    )
+    wheel_url = wheel_index.add("packaging", "26.4")
+    record, = wheel_index.files["packaging"]
+    dependency = record["filename"], record["hashes"]["sha256"]
+    monkeypatch.setattr("evok.build_cache._QUALIFIED_BOOTSTRAP_WHEEL", dependency)
+
+    cold = build_declared_cached(project, tmp_path / "cold", index_url=wheel_index.url)
+    warm = build_declared_cached(project, tmp_path / "warm", index_url=wheel_index.url)
+    ordinary = build_declared(project, tmp_path / "ordinary", index_url=wheel_index.url)
+    assert wheel_url in wheel_index.requests
+    for miss, hit, built in zip(cold.artifacts, warm.artifacts, ordinary.artifacts, strict=True):
+        assert (miss.cache, hit.cache, built.cache) == ("miss", "hit", "disabled")
+        assert hit.bootstrap_requirements == hit.requirements == built.requirements == (dependency,)
+        assert hit.sha256 == miss.sha256 == built.sha256
+
+    monkeypatch.setattr(
+        "evok.build_cache._QUALIFIED_BOOTSTRAP_WHEEL", (dependency[0], "0" * 64),
+    )
+    other_wheel = build_declared_cached(project, tmp_path / "other-wheel", index_url=wheel_index.url)
+    assert [item.cache for item in other_wheel.artifacts] == ["disabled", "disabled"]
+    assert all(item.requirements == (dependency,) for item in other_wheel.artifacts)
