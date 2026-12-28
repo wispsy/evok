@@ -474,6 +474,9 @@ upstream bundle. Evok records supported archives with a size and upstream
 SHA-256 and retains previously recorded archives for each exact version.
 The inventory is stored in the managed Python directory. Listing available
 versions and reusing installed versions require no network access.
+An online install of a version missing from the local inventory searches
+up to 25 recent upstream bundles for a verified archive on your platform.
+For earlier patches, refresh the bundle that contains the version first.
 
 Managed Python lives under `$XDG_DATA_HOME/evok/python` on Unix
 (`~/.local/share/evok/python` by default) or under

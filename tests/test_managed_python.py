@@ -114,6 +114,40 @@ def test_python_refresh_uses_upstream_checksum_for_legacy_archive(managed, monke
     assert store.available() == (bundled, legacy)
 
 
+def test_online_install_discovers_missing_version_and_reuses_it_offline(managed, monkeypatch):
+    store, bundled, _archive = managed
+    release = replace(bundled, version="3.14.15", tag="20270301")
+    archive = _fixture_archive(release.executable)
+    release = replace(release, sha256=hashlib.sha256(archive).hexdigest(), size=len(archive))
+    prerelease = _upstream_payload(release) | {"prerelease": True}
+    pages = iter(([prerelease], [_upstream_payload(release)]))
+    requests = []
+
+    def open_response(_client, url, **_headers):
+        requests.append(url)
+        data = archive if url == release.url else json.dumps(next(pages)).encode()
+        return io.BytesIO(data)
+
+    monkeypatch.setattr(python_releases, "_DISCOVERY_PAGE_SIZE", 1)
+    monkeypatch.setattr(managed_python.PyPISimpleClient, "open_response", open_response)
+    monkeypatch.setattr(managed_python, "_inspect", lambda executable: Interpreter(executable, [
+        str(executable), "cpython", release.version, sys.platform, platform.machine().lower(), 64,
+    ]))
+    with pytest.raises(ValueError, match="offline"):
+        store.install(release.version, offline=True)
+    assert requests == [] and not store.root.exists()
+
+    installed = store.install(release.version)
+    assert installed.release == release
+    assert store.available() == (release, bundled)
+    assert ManagedPythons(store.root).install("3.14", offline=True) == installed
+    assert requests == [
+        python_releases._RELEASE_API + "?per_page=1&page=1",
+        python_releases._RELEASE_API + "?per_page=1&page=2",
+        release.url,
+    ]
+
+
 def test_version_selection_keeps_exact_installations_and_reuses_available_patch_offline(
     managed, monkeypatch, capsys,
 ):
@@ -164,7 +198,7 @@ def test_managed_python_install_verifies_archive_and_recovers_from_interruption(
     with pytest.raises(ValueError, match="unavailable offline"):
         store.install("3.11", offline=True)
     with pytest.raises(ValueError, match="unavailable in the managed Python inventory"):
-        store.install("3.12")
+        store.install("invalid")
     assert requests == [] and not store.root.exists()
     with pytest.raises(ValueError, match="SHA256"):
         store.install("3.11")
