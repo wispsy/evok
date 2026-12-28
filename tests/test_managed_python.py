@@ -36,7 +36,7 @@ def managed(tmp_path, monkeypatch):
     release = replace(release, sha256=hashlib.sha256(archive).hexdigest(), size=len(archive))
     monkeypatch.setattr(managed_python, "_host_variant", lambda: variant)
     monkeypatch.setattr(managed_python, "BUNDLED_RELEASES", (release,))
-    monkeypatch.setattr(managed_python, "_inspect", lambda executable: Interpreter(executable, [
+    monkeypatch.setattr(managed_python, "_inspect", lambda executable, **_: Interpreter(executable, [
         str(executable), "cpython", release.version, sys.platform, platform.machine().lower(), 64,
     ]))
     return ManagedPythons(tmp_path / "managed"), release, archive
@@ -130,7 +130,7 @@ def test_online_install_discovers_missing_version_and_reuses_it_offline(managed,
 
     monkeypatch.setattr(python_releases, "_DISCOVERY_PAGE_SIZE", 1)
     monkeypatch.setattr(managed_python.PyPISimpleClient, "open_response", open_response)
-    monkeypatch.setattr(managed_python, "_inspect", lambda executable: Interpreter(executable, [
+    monkeypatch.setattr(managed_python, "_inspect", lambda executable, **_: Interpreter(executable, [
         str(executable), "cpython", release.version, sys.platform, platform.machine().lower(), 64,
     ]))
     with pytest.raises(ValueError, match="offline"):
@@ -168,7 +168,7 @@ def test_version_selection_keeps_exact_installations_and_reuses_available_patch_
     assert not store.root.exists()
     inspect = managed_python._inspect
 
-    def inspect_older(executable):
+    def inspect_older(executable, **_):
         candidate = inspect(executable)
         candidate.identity[2] = older.version
         return candidate
@@ -205,7 +205,8 @@ def test_managed_python_install_verifies_archive_and_recovers_from_interruption(
     assert not store.installed()
     inspect = managed_python._inspect
 
-    def interrupted(_executable):
+    def interrupted(_executable, *, timeout):
+        assert timeout > 5
         raise KeyboardInterrupt
 
     monkeypatch.setattr(managed_python, "_inspect", interrupted)

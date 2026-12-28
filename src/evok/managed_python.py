@@ -253,7 +253,8 @@ class ManagedPythons:
                 executable = source / release.executable
                 digest = _digest(executable)
                 try:
-                    runtime = _inspect(executable)
+                    # A freshly extracted runtime can take longer to start than PATH candidates.
+                    runtime = _inspect(executable, timeout=30)
                 except (OSError, ValueError, subprocess.SubprocessError) as error:
                     raise ValueError(f"Cannot start verified Python {release.version}: {error}") from error
                 if runtime.version != release.version or runtime.identity[4:] != [
