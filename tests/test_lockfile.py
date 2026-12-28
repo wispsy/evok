@@ -1,7 +1,9 @@
 import io
 import json
+import shutil
+import subprocess
 import tomllib
-from dataclasses import replace
+from dataclasses import asdict, replace
 from urllib.error import HTTPError
 
 import pytest
@@ -11,14 +13,16 @@ from evok.lockfile import (
     LOCK_NAME,
     Lockfile,
     LockMatrix,
+    load_lock_targets,
     plan_lock,
     plan_lock_matrix,
     plan_sync,
     read_lock_contents,
     write_lock,
 )
-from evok.markers import marker_environment
+from evok.markers import marker_applies, marker_environment
 from evok.project_env import ProjectEnvironments
+from evok.resolver import Requirement, canonical_name
 from evok.targets import ResolutionTarget
 
 
@@ -388,7 +392,139 @@ def test_lock_resolves_explicit_target_manifest_atomically(tmp_path, wheel_index
     assert path.read_text(encoding="utf-8") == planned
 
 
-def test_matrix_replay_requires_explicit_compatible_target(tmp_path, wheel_index, capfd):
+_PARTITIONS = """\
+[matrix]
+python = ["3.13", "3.12"]
+
+[platforms.linux]
+platform = "linux"
+architecture = "x86_64"
+platform_version = "2.17"
+
+[platforms.windows]
+platform = "windows"
+architecture = "AMD64"
+
+[partitions]
+legacy = "python_version < '3.13'"
+modern = "python_version >= '3.13'"
+"""
+
+
+@pytest.fixture
+def partitioned_project(tmp_path, wheel_index):
+    project = tmp_path / "pyproject.toml"
+    project.write_text("""\
+[project]
+name = "consumer"
+version = "1.0"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "engine>=1",
+    "engine<3; sys_platform == 'linux'",
+    "switcher[legacy]; python_version < '3.13'",
+    "switcher[modern]; python_version >= '3.13'",
+    "transport==1; sys_platform == 'linux'",
+    "transport==2; sys_platform == 'win32'",
+]
+
+[tool.uv]
+environments = [
+    "sys_platform == 'linux' and python_version >= '3.12' and python_version < '3.14'",
+    "sys_platform == 'win32' and python_version >= '3.12' and python_version < '3.14'",
+]
+""", encoding="utf-8")
+    for name in ("engine", "transport"):
+        for version in ("1", "2"):
+            wheel_index.add(name, version)
+    wheel_index.add("switcher", "1", extras={"legacy": ["engine==1"], "modern": ["engine==2"]})
+    manifest = tmp_path / "targets.toml"
+    manifest.write_text(_PARTITIONS, encoding="utf-8")
+    return manifest
+
+
+def test_partitioned_matrix_resolves_disjoint_extras_and_preserves_old_lock_on_conflict(
+    tmp_path, wheel_index, partitioned_project, capsys,
+):
+    args = ["lock", str(tmp_path), "--targets", str(partitioned_project), "--index-url", wheel_index.url]
+    assert main(args) == 0
+    lock_path = tmp_path / LOCK_NAME
+    locked = lock_path.read_text(encoding="utf-8")
+    matrix = read_lock_contents(locked)
+    chosen = {}
+    for label, snapshot in matrix.targets:
+        chosen[label] = [wheel.filename.split("-")[0:2] for wheel in snapshot.wheels]
+    assert chosen == {
+        "legacy-linux-py3_12": [["engine", "1"], ["switcher", "1"], ["transport", "1"]],
+        "legacy-windows-py3_12": [["engine", "1"], ["switcher", "1"], ["transport", "2"]],
+        "modern-linux-py3_13": [["engine", "2"], ["switcher", "1"], ["transport", "1"]],
+        "modern-windows-py3_13": [["engine", "2"], ["switcher", "1"], ["transport", "2"]],
+    }
+    partitioned_project.write_text(
+        _PARTITIONS.replace('"3.13", "3.12"', '"3.12", "3.13"'), encoding="utf-8",
+    )
+    capsys.readouterr()
+    assert main([*args, "--dry-run"]) == 0
+    assert capsys.readouterr().out == locked
+
+    project = tmp_path / "pyproject.toml"
+    project.write_text(project.read_text(encoding="utf-8").replace(
+        "switcher[modern]; python_version >= '3.13'", "switcher[modern]",
+    ), encoding="utf-8")
+    assert main(args) == 1
+    assert "Lock target 'legacy-linux-py3_12'" in capsys.readouterr().err
+    assert lock_path.read_text(encoding="utf-8") == locked
+
+
+@pytest.mark.parametrize(("old", "new", "error"), [
+    ("< '3.13'", "<= '3.13'", "Overlapping lock partitions for linux-py3_13"),
+    (">= '3.13'", "> '3.13'", "No lock partition covers linux-py3_13"),
+    ("python_version <", "extra <", "Unavailable dependency marker variable: 'extra'"),
+    ('"3.13", "3.12"', '"3.12.1", "3.12.4"', "one version per Python minor"),
+    ('platform = "windows"\narchitecture = "AMD64"',
+     'platform = "linux"\narchitecture = "x86_64"', "Duplicate platform ABI"),
+], ids=["overlap", "gap", "extra-predicate", "patch-variants", "duplicate-platform"])
+def test_partition_manifest_rejects_uncovered_or_ambiguous_targets(tmp_path, old, new, error):
+    manifest = tmp_path / "targets.toml"
+    manifest.write_text(_PARTITIONS.replace(old, new), encoding="utf-8")
+    with pytest.raises(ValueError, match=error):
+        load_lock_targets(manifest)
+
+
+@pytest.mark.skipif(shutil.which("uv") is None, reason="uv reference resolver is unavailable")
+def test_partitioned_selections_match_uv_universal_export(
+    tmp_path, wheel_index, partitioned_project, monkeypatch,
+):
+    project = tmp_path / "pyproject.toml"
+    project.write_text(
+        project.read_text(encoding="utf-8").replace('">=3.12,<3.14"', '">=3.11"'),
+        encoding="utf-8",
+    )
+    links = tmp_path / "fixture-index" / "wheels"
+    monkeypatch.setenv("UV_CACHE_DIR", str(tmp_path / "uv-cache"))
+    subprocess.run(
+        ["uv", "lock", "--offline", "--no-index", "--no-python-downloads", "--find-links", str(links)],
+        cwd=tmp_path, check=True, capture_output=True, text=True, timeout=60,
+    )
+    requirements = subprocess.run(
+        ["uv", "export", "--frozen", "--offline", "--no-hashes", "--no-emit-project"],
+        cwd=tmp_path, check=True, capture_output=True, text=True, timeout=60,
+    ).stdout.splitlines()
+    reference = [Requirement.parse(line) for line in requirements if line and not line.startswith((" ", "#"))]
+    targets = load_lock_targets(partitioned_project)
+    matrix = plan_lock_matrix(tmp_path, targets, index_url=wheel_index.url)
+    for label, lock in matrix.targets:
+        expected = {
+            (canonical_name(req.name), req.specifier.raw.removeprefix("=="))
+            for req in reference
+            if not req.marker or marker_applies(req.marker, targets[label].markers())
+        }
+        selected = {tuple(wheel.filename.split("-")[:2]) for wheel in lock.wheels}
+        assert selected == expected, label
+
+
+@pytest.mark.parametrize("partitioned", [False, True], ids=["explicit", "partitioned"])
+def test_matrix_replay_requires_explicit_compatible_target(tmp_path, wheel_index, capfd, partitioned):
     host = ResolutionTarget.current()
     other = replace(host, python="3.11" if host.tags.minor != 11 else "3.12")
     (tmp_path / "pyproject.toml").write_text(
@@ -398,7 +534,26 @@ def test_matrix_replay_requires_explicit_compatible_target(tmp_path, wheel_index
     )
     local_url = wheel_index.add("example", "1.0")
     other_url = wheel_index.add("example", "2.0")
-    lock = plan_lock_matrix(tmp_path, {"local": host, "other": other}, index_url=wheel_index.url)
+    local_name, other_name = "local", "other"
+    targets = {local_name: host, other_name: other}
+    if partitioned:
+        manifest = tmp_path / "targets.toml"
+        python_versions = [f"3.{host.tags.minor}", other.python]
+        fields = "\n".join(
+            f"{key} = {json.dumps(value, ensure_ascii=False)}" for key, value in asdict(host).items()
+            if key != "python" and value is not None
+        )
+        manifest.write_text(
+            f"[matrix]\npython = {json.dumps(python_versions)}\n"
+            f"[platforms.native]\n{fields}\n[partitions]\n"
+            f'''local = "python_version == '3.{host.tags.minor}'"\n'''
+            f'''other = "python_version == '3.{other.tags.minor}'"\n''',
+            encoding="utf-8",
+        )
+        local_name = f"local-native-py3_{host.tags.minor}"
+        other_name = f"other-native-py3_{other.tags.minor}"
+        targets = load_lock_targets(manifest)
+    lock = plan_lock_matrix(tmp_path, targets, index_url=wheel_index.url)
     path = write_lock(tmp_path, lock)
     before = path.read_bytes()
     wheel_index.requests.clear()
@@ -409,7 +564,7 @@ def test_matrix_replay_requires_explicit_compatible_target(tmp_path, wheel_index
     for selection, error in (
         ([], "Select a lock target"),
         (["--lock-target", "missing"], "Unknown lock target"),
-        (["--lock-target", "other"], "different interpreter or platform"),
+        (["--lock-target", other_name], "different interpreter or platform"),
     ):
         assert main([*sync, *selection]) == 1
         assert error in capfd.readouterr().err
@@ -425,11 +580,11 @@ def test_matrix_replay_requires_explicit_compatible_target(tmp_path, wheel_index
     assert path.read_bytes() == before
     assert main(["env", "verify", "--project", str(tmp_path), "--lock-target", "@host"]) == 0
     capfd.readouterr()
-    assert main(["export", str(tmp_path), "--lock-target", "other"]) == 0
+    assert main(["export", str(tmp_path), "--lock-target", other_name]) == 0
     assert other_url in capfd.readouterr().out
     script = tmp_path / "example_command.py"
     script.write_text("from importlib.metadata import version\nprint(version('example'))\n", encoding="utf-8")
-    assert main(["run", "--lock-target", "local", str(script)]) == 0
+    assert main(["run", "--lock-target", local_name, str(script)]) == 0
     assert capfd.readouterr().out.strip() == "1.0"
     assert wheel_index.requests == [local_url]
 

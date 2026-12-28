@@ -929,7 +929,7 @@ def main(argv: list[str] | None = None, *, _selected: bool = False) -> int:
     )
     p_lock.add_argument("--dry-run", action="store_true", help="Print the proposed lockfile")
     p_lock.add_argument("--group", action="append", default=[], help="Include a dependency group")
-    p_lock.add_argument("--targets", type=Path, help="TOML manifest of named resolution targets")
+    p_lock.add_argument("--targets", type=Path, help="TOML manifest of named targets or marker partitions")
 
     p_lock.add_argument("--python", help="Target Python version, e.g. 3.14 or 3.14.2")
     p_lock.add_argument("--platform", choices=("macos", "linux", "windows"), help="Target OS")
@@ -1049,7 +1049,7 @@ def main(argv: list[str] | None = None, *, _selected: bool = False) -> int:
             "python", "platform", "arch", "implementation", "platform_version",
             "platform_release", "platform_build",
         ))
-        or parsed.free_threaded or parsed.debug
+        or parsed.free_threaded or parsed.debug or parsed.targets is not None
     )
     if parsed.with_python is not None and (not manages_python or foreign):
         parser.error("--with-python requires a local lock, install, sync, run, exec or tool operation")
