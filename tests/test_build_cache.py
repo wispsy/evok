@@ -7,8 +7,10 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import evok_build
+import pytest
 from evok_build import Builder
 
+from evok import build_cache
 from evok.build_cache import build_declared_cached, build_native_cached
 from evok.cli import main
 from evok.declared_build import build_declared
@@ -130,6 +132,26 @@ build_sdist(output)
     repaired = build("repaired")
     assert [item.cache for item in repaired.artifacts] == ["miss", "miss"]
     assert [item.sha256 for item in repaired.artifacts] == [wheel["sha256"], source_archive["sha256"]]
+
+    interrupted_cache = tmp_path / "interrupted-cache"
+    monkeypatch.setenv("EVOK_CACHE_DIR", str(interrupted_cache))
+
+    def fail_receipt(path, _data):
+        assert path.name == "receipt.json"
+        assert (path.parent / wheel["filename"]).read_bytes() == (independent / wheel["filename"]).read_bytes()
+        raise OSError("interrupted cache receipt write")
+
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(build_cache, "replace_project_file", fail_receipt)
+        with pytest.raises(OSError, match="interrupted cache receipt write"):
+            build("interrupted")
+    assert not (tmp_path / "interrupted").exists()
+    assert not list(interrupted_cache.rglob("receipt.json"))
+    retried = build("retried")
+    assert [item.cache for item in retried.artifacts] == ["miss", "miss"]
+    assert [item.sha256 for item in retried.artifacts] == [wheel["sha256"], source_archive["sha256"]]
+    assert [item.cache for item in build("replayed").artifacts] == ["hit", "hit"]
+    monkeypatch.setenv("EVOK_CACHE_DIR", str(cache))
 
     source.write_text("value = 2\n", encoding="utf-8")
     changed = build("changed")
