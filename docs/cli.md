@@ -282,11 +282,16 @@ paths and their SHA-256 digests. Config keys are recorded without their
 values.
 
 Use `--backend declared --cache` to reuse verified wheel and sdist artifacts
-when the project declares a source-only copy of the qualified Evok Build
-0.2.2 backend. Its Python files must match the installed implementation, with no build
-requirements, Evok workspace or source settings, or hook configuration.
-Evok uses its equivalent native build path for this case. The cache keys
-cover the selected project files, backend files, interpreter, platform,
+with the qualified Evok Build 0.2.2 implementation. The project can use a
+source-only `backend-path` copy that matches the installed backend and has no
+build requirements. A standalone project can also use `evok_build.backend`
+with `requires = ["evok-build==0.2.2"]` and no `backend-path`. For a pinned
+backend, Evok resolves the requirement on the selected index and verifies
+the published wheel digest before using the cache, including on a warm build.
+
+Both forms use the equivalent native build path without Evok source settings
+or hook configuration. The cache keys cover the selected project files,
+backend files, pinned wheel identity when applicable, interpreter, platform,
 compression library, and target. Other projects run their declared hooks
 with the cache disabled. A receipt reports each artifact's hit, miss, or
 disabled state.
