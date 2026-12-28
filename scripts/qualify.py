@@ -33,10 +33,56 @@ def backend_wheels(directory: Path | None) -> list[str]:
     return [str(wheels[0])]
 
 
+def qualify_pinned_cache(python: Path) -> None:
+    """Compare cold and warm builds with uv using the published pinned backend."""
+    with tempfile.TemporaryDirectory(prefix="evok-pinned-cache-") as temporary:
+        outside = Path(temporary)
+        project = outside / "project"
+        module = project / "src/cache_fixture"
+        module.mkdir(parents=True)
+        (module / "__init__.py").write_text("value = 1\n", encoding="utf-8")
+        (project / "pyproject.toml").write_text(
+            '[project]\nname = "cache-fixture"\nversion = "1.0"\n[build-system]\n'
+            'requires = ["evok-build==0.2.2"]\nbuild-backend = "evok_build.backend"\n',
+            encoding="utf-8",
+        )
+        reference = outside / "reference"
+        run([
+            "uv", "build", "--force-pep517", "--no-config", "--python", str(python),
+            "--sdist", "--wheel", "--out-dir", str(reference),
+        ], project)
+        previous = None
+        for kind, status in (("cold", "miss"), ("warm", "hit")):
+            output = outside / kind
+            receipt = outside / f"{kind}.json"
+            subprocess.run(
+                [str(python), "-I", "-m", "evok", "build", "--backend", "declared", "--cache",
+                 "--dist", str(output), "--receipt", str(receipt)],
+                cwd=project, env=os.environ | {"EVOK_CACHE_DIR": str(outside / "cache")},
+                check=True, timeout=180,
+            )
+            artifacts = json.loads(receipt.read_bytes())["artifacts"]
+            assert {item["target"] for item in artifacts} == {"wheel", "sdist"}
+            inputs = {}
+            for item in artifacts:
+                name = item["filename"]
+                assert (output / name).read_bytes() == (reference / name).read_bytes(), name
+                assert item["cache"] == status and item["input_sha256"], item
+                assert item["requirements"] == item["bootstrap_requirements"], item
+                assert len(item["requirements"]) == 1 and item["requirements"][0][0] == (
+                    "evok_build-0.2.2-py3-none-any.whl"
+                ), item
+                inputs[name] = item["input_sha256"]
+            assert previous is None or inputs == previous
+            previous = inputs
+    print("Pinned backend cold and warm artifacts match uv", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     parser.add_argument("--backend-directory", type=Path)
+    parser.add_argument("--pinned-cache", action="store_true")
     args = parser.parse_args()
     directory = args.directory.resolve()
     backend = backend_wheels(args.backend_directory)
@@ -82,6 +128,8 @@ def main():
             )
             tests = WINDOWS_TESTS if os.name == "nt" else ("tests",)
             run([str(python), "-I", "-m", "pytest", "--import-mode=importlib", "-q", *tests], outside)
+            if args.pinned_cache and artifact.suffix == ".whl":
+                qualify_pinned_cache(python)
             for name in ("ev", "evok"):
                 command = scripts / (name + ".exe" if os.name == "nt" else name)
                 for flag in ("--version", "-v"):

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.17.0
+
+- Reuse verified declared builds when a standalone project pins the qualified
+  Evok Build 0.2.2 wheel. Record its filename and digest in both the cache
+  inputs and the declared build receipt.
+
 ## 0.16.0
 
 - Reuse verified wheel and source archive output when a declared source-only
