@@ -751,8 +751,12 @@ def cmd_python(args: argparse.Namespace) -> int:
     store = ManagedPythons()
     try:
         if args.action == "list":
-            for runtime in store.installed():
-                print(f"{runtime.release.version}\t{runtime.executable}")
+            if args.available:
+                for release in store.available():
+                    print(release.version)
+            else:
+                for runtime in store.installed():
+                    print(f"{runtime.release.version}\t{runtime.executable}")
         elif args.action == "install":
             runtime = store.install(args.version, offline=args.offline)
             print(f"Installed Python {runtime.release.version} at {runtime.executable}")
@@ -1054,7 +1058,8 @@ def main(argv: list[str] | None = None, *, _selected: bool = False) -> int:
 
     p_python = subparsers.add_parser("python", help="Install and manage verified CPython distributions")
     python_actions = p_python.add_subparsers(dest="action", required=True)
-    python_actions.add_parser("list", help="List verified managed installations")
+    p_python_list = python_actions.add_parser("list", help="List verified managed installations")
+    p_python_list.add_argument("--available", action="store_true", help="List inventory versions")
     p_python_install = python_actions.add_parser("install", help="Install a release from the inventory")
     p_python_install.add_argument("version", help="Inventory version, such as 3.11 or 3.11.18")
     p_python_install.add_argument("--offline", action="store_true", help="Use an existing installation")

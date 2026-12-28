@@ -10,7 +10,8 @@ import pytest
 from evok import interpreters, managed_python
 from evok.cli import main
 from evok.interpreters import Interpreter
-from evok.managed_python import ManagedPythons, PythonRelease
+from evok.managed_python import ManagedPythons
+from evok.python_releases import PythonRelease
 
 
 def _fixture_archive(executable, additions=()):
@@ -32,11 +33,49 @@ def managed(tmp_path, monkeypatch):
     release = PythonRelease("3.11.18", variant, "", 0)
     archive = _fixture_archive(release.executable)
     release = replace(release, sha256=hashlib.sha256(archive).hexdigest(), size=len(archive))
-    monkeypatch.setattr(managed_python, "_host_release", lambda: release)
+    monkeypatch.setattr(managed_python, "_host_variant", lambda: variant)
+    monkeypatch.setattr(managed_python, "BUNDLED_RELEASES", (release,))
     monkeypatch.setattr(managed_python, "_inspect", lambda executable: Interpreter(executable, [
         str(executable), "cpython", release.version, sys.platform, platform.machine().lower(), 64,
     ]))
     return ManagedPythons(tmp_path / "managed"), release, archive
+
+
+def test_version_selection_keeps_exact_installations_and_reuses_available_patch_offline(
+    managed, monkeypatch, capsys,
+):
+    store, release, archive = managed
+    older = replace(release, version="3.11.9")
+    other_host = replace(release, version="3.11.19", variant="another-host")
+    monkeypatch.setattr(managed_python, "BUNDLED_RELEASES", (older, release, other_host))
+    monkeypatch.setenv("EVOK_PYTHON_DIR", str(store.root))
+    requests = []
+
+    def open_response(_client, url):
+        requests.append(url)
+        return io.BytesIO(archive)
+
+    monkeypatch.setattr(managed_python.PyPISimpleClient, "open_response", open_response)
+    assert main(["python", "list", "--available"]) == 0
+    assert capsys.readouterr().out.splitlines() == [release.version, older.version]
+    assert not store.root.exists()
+    inspect = managed_python._inspect
+
+    def inspect_older(executable):
+        candidate = inspect(executable)
+        candidate.identity[2] = older.version
+        return candidate
+
+    with monkeypatch.context() as patch:
+        patch.setattr(managed_python, "_inspect", inspect_older)
+        first = store.install(older.version)
+    assert store.install("3.11", offline=True) == first
+    second = store.install("3.11")
+    assert store.installed() == (second, first)
+    assert store.install("3.11", offline=True) == second
+    assert requests == [older.url, release.url]
+    store.remove(older.version)
+    assert store.installed() == (second,)
 
 
 def test_managed_python_install_verifies_archive_and_recovers_from_interruption(managed, monkeypatch):

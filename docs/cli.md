@@ -449,16 +449,23 @@ for resolution, independent of installed interpreter selection.
 ### Managed Python installations
 
 ```bash
+ev python list --available
 ev python install 3.11
+ev python install 3.14.11
 ev python list
 ev --with-python 3.11.18 lock
 ev python remove 3.11.18
 ```
 
-The initial inventory provides CPython 3.11.18 on glibc Linux x64, macOS
-arm64, and Windows x64. Installation verifies the release archive and
-checks the new interpreter before activating it. Pass `--offline` to
-require an existing verified installation.
+The bundled inventory provides CPython 3.11.18, 3.12.16, 3.13.18, and
+3.14.11 on glibc Linux x64, macOS arm64, and Windows x64.
+`ev python list --available` shows the inventory for your platform.
+`ev python list` shows installed versions and their executable paths.
+An exact version selects that patch. A major/minor version such as
+`3.11` selects the newest patch in the inventory for that series.
+Installation verifies the archive and checks the new interpreter before
+activating it. With `--offline`, a major/minor version selects the newest
+installed patch in the series.
 
 Managed Python lives under `$XDG_DATA_HOME/evok/python` on Unix
 (`~/.local/share/evok/python` by default) or under
