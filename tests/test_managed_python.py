@@ -7,7 +7,8 @@ from dataclasses import replace
 
 import pytest
 
-from evok import managed_python
+from evok import interpreters, managed_python
+from evok.cli import main
 from evok.interpreters import Interpreter
 from evok.managed_python import ManagedPythons, PythonRelease
 
@@ -89,3 +90,60 @@ def test_managed_python_refuses_archive_paths(managed, tmp_path, path):
         managed_python._extract(archive, stage)
     assert not (stage / "escape").exists()
     assert not (tmp_path / "escape").exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the Windows release contains regular files")
+def test_managed_python_extracts_links_without_directory_members(managed, tmp_path):
+    _, release, _ = managed
+    link = tarfile.TarInfo("python/aliases/nested/python")
+    link.type = tarfile.SYMTYPE
+    link.linkname = "../../" + release.executable.as_posix()
+    archive = tmp_path / "python.tgz"
+    archive.write_bytes(_fixture_archive(release.executable, [link]))
+    source = managed_python._extract(archive, tmp_path / "stage")
+    assert (source / "aliases/nested/python").resolve() == source / release.executable
+    assert (source / "aliases/nested/python").read_bytes() == b"fixture interpreter"
+
+
+def test_python_commands_and_selection_preserve_system_interpreters(
+    managed, monkeypatch, tmp_path, capsys,
+):
+    store, release, archive = managed
+    monkeypatch.setenv("EVOK_PYTHON_DIR", str(store.root))
+    monkeypatch.setattr(
+        managed_python.PyPISimpleClient, "open_response", lambda *_: io.BytesIO(archive),
+    )
+    monkeypatch.setattr(interpreters, "_inspect", managed_python._inspect)
+    monkeypatch.setattr(interpreters, "_path_candidates", lambda: ())
+    monkeypatch.setattr(platform, "python_version", lambda: "3.14.0")
+    assert main(["python", "list"]) == 0
+    assert capsys.readouterr().out == ""
+    assert main(["python", "install", "3.11", "--offline"]) == 1
+    assert "unavailable offline" in capsys.readouterr().err
+    assert main(["python", "install", "3.11"]) == 0
+
+    runtime, = store.installed()
+    capsys.readouterr()
+    assert main(["python", "list"]) == 0
+    assert capsys.readouterr().out == f"{release.version}\t{runtime.executable}\n"
+    assert interpreters.select_interpreter(None, tmp_path, None) is None
+    (tmp_path / ".python-version").write_text("3.11\n", encoding="utf-8")
+    selected = interpreters.select_interpreter(None, tmp_path, None)
+    assert selected.executable == runtime.executable
+    assert main(["python", "remove", "3.11"]) == 1
+    assert "exact version" in capsys.readouterr().err
+
+    other = store.root / "3.11.19"
+    other.mkdir()
+    system_python = tmp_path / "system-python"
+    system_python.write_bytes(b"outside the managed Python store")
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "_base_executable", str(runtime.executable))
+        assert main(["python", "remove", release.version]) == 1
+        assert "different Python interpreter" in capsys.readouterr().err
+    runtime.executable.unlink()
+    assert main(["python", "remove", release.version]) == 0
+    assert store.installed() == ()
+    assert other.is_dir() and system_python.is_file()
+    with pytest.raises(ValueError, match="No installed CPython matching 3.11"):
+        interpreters.select_interpreter(None, tmp_path, None)

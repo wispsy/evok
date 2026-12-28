@@ -1,4 +1,4 @@
-"""Discover a compatible installed CPython for an Evok operation."""
+"""Discover a compatible system or managed CPython for an Evok operation."""
 
 from __future__ import annotations
 
@@ -80,7 +80,7 @@ def _path_candidates():
 def select_interpreter(
     request: str | None, root: Path | None, requires_python: str | None,
 ) -> Interpreter | None:
-    """Apply explicit selection, the project pin, then the compatible host or PATH."""
+    """Apply explicit selection, the project pin, then host, PATH, or managed Python."""
     import platform
     import struct
 
@@ -126,9 +126,19 @@ def select_interpreter(
         ):
             candidates.append(candidate)
     if not candidates:
+        from evok.managed_python import ManagedPythons
+
+        for installed in ManagedPythons().installed():
+            version = installed.release.version
+            if matches(version) and (request in (None, version, version.rsplit(".", 1)[0])):
+                candidate = _inspect(installed.executable)
+                if candidate.version == version and candidate.identity[4:] == architecture:
+                    return candidate
         choice = f" matching {request}" if request else ""
         requirement = f" satisfying {requires_python}" if requires_python else ""
-        raise ValueError(f"No installed CPython{choice}{requirement} on PATH for this architecture")
+        raise ValueError(
+            f"No installed CPython{choice}{requirement} on PATH or in the managed store for this architecture"
+        )
     return max(candidates, key=lambda candidate: BitPackedVersion(candidate.version))
 
 

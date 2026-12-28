@@ -142,7 +142,9 @@ def _extract(archive: Path, stage: Path) -> Path:
                     or target not in members or not members[target].isfile()
                 ):
                     raise ValueError(f"Unsupported Python archive link: {member.name!r}")
-                stage.joinpath(*path.parts).symlink_to(link)
+                destination = stage.joinpath(*path.parts)
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.symlink_to(link)
     except (tarfile.TarError, EOFError) as error:
         raise ValueError("Invalid Python release archive") from error
     return stage / root
@@ -172,25 +174,29 @@ class ManagedPythons:
             raise ValueError(f"Expected an ordinary managed Python directory at {self.root}")
         return self.root.is_dir()
 
-    def _installed(self, release: PythonRelease) -> InstalledPython | None:
+    def _installed(
+        self, release: PythonRelease, *, verify_executable: bool = True,
+    ) -> InstalledPython | None:
         directory = self.root / release.version
         if is_redirect(directory):
             raise ValueError(f"Managed Python {release.version} directory is redirected")
         if not directory.exists():
             return None
         executable = directory / release.executable
-        if is_redirect(executable.parent) or is_redirect(executable):
-            raise ValueError(f"Managed Python {release.version} executable is redirected")
         try:
             with os.fdopen(open_regular(directory / _RECEIPT), "rb") as stream:
                 if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
                     raise ValueError("Invalid managed Python receipt")
                 identity = json.loads(stream.read(4096))
-            if identity != {
-                "archive_sha256": release.sha256,
-                "executable_sha256": _digest(executable),
-            }:
+            if (
+                not isinstance(identity, dict) or identity.get("archive_sha256") != release.sha256
+                or set(identity) != {"archive_sha256", "executable_sha256"}
+            ):
                 raise ValueError("Managed Python identity does not match its receipt")
+            if verify_executable and (
+                is_redirect(executable.parent) or identity["executable_sha256"] != _digest(executable)
+            ):
+                raise ValueError("Managed Python executable does not match its receipt")
         except (OSError, ValueError) as error:
             raise ValueError(f"Cannot verify managed Python {release.version}: {error}") from error
         return InstalledPython(release, executable)
@@ -240,3 +246,17 @@ class ManagedPythons:
                 destination = self.root / release.version
                 source.rename(destination)
         return InstalledPython(release, destination / release.executable)
+
+    def remove(self, version: str) -> None:
+        release = _host_release()
+        if release is None or version != release.version or not self._present():
+            raise ValueError(f"No managed Python installation at exact version {version!r}")
+        with project_mutex(self.root):
+            if self._installed(release, verify_executable=False) is None:
+                raise ValueError(f"No managed Python installation at exact version {version!r}")
+            directory = self.root / release.version
+            current = Path(getattr(sys, "_base_executable", sys.executable)).resolve()
+            if current.is_relative_to(directory.resolve()):
+                raise ValueError("Use a different Python interpreter to remove the current installation")
+            with tempfile.TemporaryDirectory(dir=self.root, prefix=".remove-") as temporary:
+                directory.rename(Path(temporary) / "runtime")

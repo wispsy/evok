@@ -433,13 +433,36 @@ With no explicit selection, Evok reads a single version from
 `.python-version` in the project or workspace root, or beside an inline
 script. Then it prefers its own interpreter when compatible. Otherwise it
 selects the newest compatible version discovered under absolute `PATH`
-entries. Versions may include a patch number.
+entries. If neither the running interpreter nor PATH provides a match,
+Evok checks its managed CPython installations. Versions may include a patch
+number. Interpreter selection uses existing installations.
 
 Evok checks `requires-python`, the interpreter implementation and
 architecture, and the executable path before starting the operation.
 An existing lock still has to match the chosen runtime. The
 `ev lock --python ... --platform ... --arch ...` flags describe a target
 for resolution, independent of installed interpreter selection.
+
+### Managed Python installations
+
+```bash
+ev python install 3.11
+ev python list
+ev --with-python 3.11.18 lock
+ev python remove 3.11.18
+```
+
+The initial inventory provides CPython 3.11.18 on glibc Linux x64, macOS
+arm64, and Windows x64. Installation verifies the release archive and
+checks the new interpreter before activating it. Pass `--offline` to
+require an existing verified installation.
+
+Managed Python lives under `$XDG_DATA_HOME/evok/python` on Unix
+(`~/.local/share/evok/python` by default) or under
+`%LOCALAPPDATA%/evok/python` on Windows. Set `EVOK_PYTHON_DIR` to use
+a different directory. Removal requires the exact installed version.
+Projects and virtual environments using a removed interpreter need to
+select an available runtime and recreate their environment.
 
 ### `ev add <requirements...>` and `ev remove <packages...>`
 

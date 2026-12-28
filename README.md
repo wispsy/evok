@@ -25,6 +25,7 @@ source distributions, and locked editable installs.
 - **Package Index Resolution**: Selects compatible wheels from the Simple API (JSON or HTML), including transitive dependencies.
 - **Project Installation**: Inspect exact wheel hashes with `ev install --dry-run`, then install into an isolated project environment.
 - **User-wide Tools**: Install and upgrade isolated command-line tools with [`ev tool`](docs/cli.md#user-wide-tools).
+- **Managed Python**: Install, select, and remove verified CPython runtimes with [`ev python`](docs/cli.md#managed-python-installations).
 - **Workspaces**: Use a shared lock and environment for editable local projects, select dependency groups, and build in dependency order.
 - **In-Process Import Hooks**: Load modules from selected directories with scoped `sys.meta_path` hooks.
 - **AST Dependency Scanner**: Compare static imports with declared dependencies.
