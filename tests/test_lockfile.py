@@ -502,15 +502,20 @@ def test_partitioned_selections_match_uv_universal_export(
     )
     links = tmp_path / "fixture-index" / "wheels"
     monkeypatch.setenv("UV_CACHE_DIR", str(tmp_path / "uv-cache"))
-    subprocess.run(
+    uv_lock = subprocess.run(
         ["uv", "lock", "--offline", "--no-index", "--no-python-downloads", "--find-links", str(links)],
-        cwd=tmp_path, check=True, capture_output=True, text=True, timeout=60,
+        cwd=tmp_path, check=False, capture_output=True, text=True, timeout=60,
     )
-    requirements = subprocess.run(
+    assert uv_lock.returncode == 0, uv_lock.stderr
+    uv_export = subprocess.run(
         ["uv", "export", "--frozen", "--offline", "--no-hashes", "--no-emit-project"],
-        cwd=tmp_path, check=True, capture_output=True, text=True, timeout=60,
-    ).stdout.splitlines()
-    reference = [Requirement.parse(line) for line in requirements if line and not line.startswith((" ", "#"))]
+        cwd=tmp_path, check=False, capture_output=True, text=True, timeout=60,
+    )
+    assert uv_export.returncode == 0, uv_export.stderr
+    reference = [
+        Requirement.parse(line) for line in uv_export.stdout.splitlines()
+        if line and not line.startswith((" ", "#"))
+    ]
     targets = load_lock_targets(partitioned_project)
     matrix = plan_lock_matrix(tmp_path, targets, index_url=wheel_index.url)
     for label, lock in matrix.targets:

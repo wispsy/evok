@@ -600,8 +600,10 @@ def plan_lock_matrix(
     for name, target in sorted(targets.items()):
         try:
             snapshot = plan_lock(project, index_url=index_url, groups=groups, target=target)
-        except (ResolutionError, ValueError) as error:
-            raise type(error)(f"Lock target {name!r}: {error}") from error
+        except ResolutionError as error:
+            raise ResolutionError(f"Lock target {name!r}: {error}") from error
+        except ValueError as error:
+            raise ValueError(f"Lock target {name!r}: {error}") from error
         selections.append((name, snapshot))
     return LockMatrix(tuple(selections))
 
