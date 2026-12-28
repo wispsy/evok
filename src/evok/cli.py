@@ -760,6 +760,9 @@ def cmd_python(args: argparse.Namespace) -> int:
         elif args.action == "install":
             runtime = store.install(args.version, offline=args.offline)
             print(f"Installed Python {runtime.release.version} at {runtime.executable}")
+        elif args.action == "refresh":
+            count = store.refresh(args.tag)
+            print(f"Added {count} archive records to the managed Python inventory")
         else:
             store.remove(args.version)
             print(f"Removed Python {args.version}")
@@ -1060,6 +1063,8 @@ def main(argv: list[str] | None = None, *, _selected: bool = False) -> int:
     python_actions = p_python.add_subparsers(dest="action", required=True)
     p_python_list = python_actions.add_parser("list", help="List verified managed installations")
     p_python_list.add_argument("--available", action="store_true", help="List inventory versions")
+    p_python_refresh = python_actions.add_parser("refresh", help="Refresh available CPython releases")
+    p_python_refresh.add_argument("--tag", metavar="YYYYMMDD", help="Refresh a specific upstream release")
     p_python_install = python_actions.add_parser("install", help="Install a release from the inventory")
     p_python_install.add_argument("version", help="Inventory version, such as 3.11 or 3.11.18")
     p_python_install.add_argument("--offline", action="store_true", help="Use an existing installation")

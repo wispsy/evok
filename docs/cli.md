@@ -450,6 +450,7 @@ for resolution, independent of installed interpreter selection.
 
 ```bash
 ev python list --available
+ev python refresh
 ev python install 3.11
 ev python install 3.14.11
 ev python list
@@ -466,6 +467,13 @@ An exact version selects that patch. A major/minor version such as
 Installation verifies the archive and checks the new interpreter before
 activating it. With `--offline`, a major/minor version selects the newest
 installed patch in the series.
+
+`ev python refresh` adds stable releases from the latest Python Build
+Standalone bundle. Use `ev python refresh --tag YYYYMMDD` for a specific
+upstream bundle. Evok records supported archives with a size and upstream
+SHA-256 and retains previously recorded archives for each exact version.
+The inventory is stored in the managed Python directory. Listing available
+versions and reusing installed versions require no network access.
 
 Managed Python lives under `$XDG_DATA_HOME/evok/python` on Unix
 (`~/.local/share/evok/python` by default) or under

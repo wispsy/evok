@@ -1,15 +1,33 @@
 """Verified Python Build Standalone release records."""
 
-from dataclasses import dataclass
+import json
+import os
+import re
+import stat
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from evok.filesystem import open_regular
+from evok.metadata import PyPISimpleClient
+
 _RELEASE_URL = "https://github.com/astral-sh/python-build-standalone/releases/download"
+_RELEASE_API = "https://api.github.com/repos/astral-sh/python-build-standalone/releases"
+_TAG = re.compile(r"[0-9]{8}")
+_VERSION = r"3\.(?:1[1-9]|[2-9][0-9])\.(?:0|[1-9][0-9]{0,3})"
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+_METADATA_LIMIT = 8 * 1024 * 1024
+_CACHE_LIMIT = 2 * 1024 * 1024
 
 HOST_VARIANTS = {
     ("linux", "x86_64"): "x86_64-unknown-linux-gnu",
     ("darwin", "arm64"): "aarch64-apple-darwin",
     ("win32", "amd64"): "x86_64-pc-windows-msvc",
 }
+_VARIANTS = (*HOST_VARIANTS.values(), "x86_64-pc-windows-msvc-shared")
+_ASSET_NAME = re.compile(
+    rf"cpython-(?P<version>{_VERSION})\+(?P<tag>[0-9]{{8}})-"
+    rf"(?P<variant>{'|'.join(_VARIANTS)})-install_only\.tar\.gz"
+)
 
 
 @dataclass(frozen=True)
@@ -21,13 +39,21 @@ class PythonRelease:
     tag: str = "20261215"
 
     @property
+    def host_variant(self) -> str:
+        return self.variant.removesuffix("-shared")
+
+    @property
+    def key(self) -> tuple[str, str]:
+        return self.version, self.host_variant
+
+    @property
     def url(self) -> str:
         filename = f"cpython-{self.version}%2B{self.tag}-{self.variant}-install_only.tar.gz"
         return f"{_RELEASE_URL}/{self.tag}/{filename}"
 
     @property
     def executable(self) -> Path:
-        if self.variant.endswith("-windows-msvc"):
+        if self.host_variant.endswith("-windows-msvc"):
             return Path("python.exe")
         return Path("bin") / f"python{self.series}"
 
@@ -91,3 +117,132 @@ BUNDLED_RELEASES = (
         "39653187e85c3a2adb2367e20129da5f8a643625ff2d4b39296d865d9ce088e9", 51811021,
     ),
 )
+
+
+def _valid_size(size: object) -> bool:
+    return type(size) is int and 0 < size <= 512 * 1024 * 1024
+
+
+def read_inventory(path: Path) -> tuple[PythonRelease, ...]:
+    try:
+        with os.fdopen(open_regular(path), "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise ValueError("Expected a regular file")
+            data = stream.read(_CACHE_LIMIT + 1)
+        if len(data) > _CACHE_LIMIT:
+            raise ValueError("Inventory exceeds its size limit")
+        payload = json.loads(data)
+        if not isinstance(payload, dict) or payload.get("schema") != 1:
+            raise ValueError("Unsupported inventory format")
+        entries = payload.get("releases")
+        if not isinstance(entries, list):
+            raise TypeError("Expected a list of releases")
+        releases = {}
+        for entry in entries:
+            if not isinstance(entry, dict) or set(entry) != {
+                "version", "variant", "sha256", "size", "tag",
+            }:
+                raise ValueError("Invalid release record")
+            release = PythonRelease(**entry)
+            if (
+                not all(isinstance(value, str) for value in (
+                    release.version, release.variant, release.sha256, release.tag,
+                ))
+                or not re.fullmatch(_VERSION, release.version)
+                or release.variant not in _VARIANTS
+                or not _SHA256.fullmatch(release.sha256)
+                or not _TAG.fullmatch(release.tag)
+                or not _valid_size(release.size)
+                or release.key in releases
+            ):
+                raise ValueError("Invalid or duplicate release record")
+            releases[release.key] = release
+        return tuple(releases.values())
+    except FileNotFoundError:
+        return ()
+    except (OSError, TypeError, ValueError, RecursionError) as error:
+        raise ValueError(f"Cannot read managed Python inventory at {path}: {error}") from error
+
+
+def inventory_bytes(releases: tuple[PythonRelease, ...]) -> bytes:
+    data = json.dumps({"schema": 1, "releases": [asdict(release) for release in releases]}).encode()
+    if len(data) > _CACHE_LIMIT:
+        raise ValueError("Managed Python inventory exceeds its size limit")
+    return data
+
+
+def _legacy_checksums(client: PyPISimpleClient, tag: str) -> dict[str, str]:
+    data = client.read(f"{_RELEASE_URL}/{tag}/SHA256SUMS", limit=1024 * 1024)
+    checksums = {}
+    for line in data.decode("ascii").splitlines():
+        parts = line.split(maxsplit=1)
+        if len(parts) == 2 and _SHA256.fullmatch(parts[0]):
+            name = parts[1].removeprefix("*")
+            if checksums.setdefault(name, parts[0]) != parts[0]:
+                raise ValueError(f"Conflicting checksums in upstream Python release {tag}")
+    return checksums
+
+
+def _release_records(
+    client: PyPISimpleClient, payload: object, expected_tag: str | None = None,
+) -> tuple[PythonRelease, ...]:
+    if not isinstance(payload, dict):
+        raise TypeError("Invalid Python Build Standalone release metadata")
+    tag = payload.get("tag_name")
+    assets = payload.get("assets")
+    if (
+        not isinstance(tag, str) or not _TAG.fullmatch(tag)
+        or (expected_tag is not None and tag != expected_tag)
+        or payload.get("draft") is not False or payload.get("prerelease") is not False
+        or not isinstance(assets, list)
+    ):
+        raise ValueError("Expected a stable Python Build Standalone release")
+    checksums = None
+    has_checksum_file = any(
+        isinstance(asset, dict) and asset.get("name") == "SHA256SUMS" for asset in assets
+    )
+    releases = {}
+    for asset in assets:
+        if not isinstance(asset, dict) or not isinstance(asset.get("name"), str):
+            raise TypeError(f"Invalid asset metadata in upstream Python release {tag}")
+        name = asset["name"]
+        match = _ASSET_NAME.fullmatch(name)
+        if match is None:
+            continue
+        size = asset.get("size")
+        if tag != match["tag"] or not _valid_size(size):
+            raise ValueError(f"Invalid archive identity in upstream Python release {tag}")
+        digest = asset.get("digest")
+        if digest is None:
+            if has_checksum_file and checksums is None:
+                checksums = _legacy_checksums(client, tag)
+            sha256 = checksums.get(name) if checksums is not None else None
+            if sha256 is None:
+                continue
+        elif isinstance(digest, str) and digest.startswith("sha256:"):
+            sha256 = digest.removeprefix("sha256:")
+        else:
+            raise ValueError(f"Invalid archive digest in upstream Python release {tag}")
+        if not _SHA256.fullmatch(sha256):
+            raise ValueError(f"Invalid archive digest in upstream Python release {tag}")
+        release = PythonRelease(match["version"], match["variant"], sha256, size, tag)
+        if releases.setdefault(release.key, release) != release:
+            raise ValueError(f"Conflicting archives in upstream Python release {tag}")
+    return tuple(releases.values())
+
+
+def upstream_releases(tag: str | None = None) -> tuple[PythonRelease, ...]:
+    if tag is not None and not _TAG.fullmatch(tag):
+        raise ValueError("Python release tag must have the form YYYYMMDD")
+    client = PyPISimpleClient()
+    endpoint = "latest" if tag is None else f"tags/{tag}"
+    data = client.read(
+        f"{_RELEASE_API}/{endpoint}", limit=_METADATA_LIMIT, accept="application/vnd.github+json",
+    )
+    try:
+        releases = _release_records(client, json.loads(data), tag)
+    except (TypeError, RecursionError) as error:
+        raise ValueError(f"Invalid upstream Python release metadata: {error}") from error
+    if not releases:
+        raise ValueError("Upstream release contains no supported CPython archives with SHA-256")
+    return releases

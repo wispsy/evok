@@ -4,6 +4,8 @@
 
 - Install, list, and remove verified, managed CPython with `ev python`.
   Use managed interpreters with the existing version selection options.
+- List and refresh the verified CPython inventory. Bundled releases cover
+  the 3.11 through 3.14 series on supported platforms.
 - Reuse qualified declared builds with the verified `packaging==26.4`
   bootstrap wheel alongside either supported Evok Build backend form.
 - Resolve declared Python and platform marker partitions into exact lock
