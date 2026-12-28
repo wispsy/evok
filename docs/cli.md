@@ -485,6 +485,22 @@ a different directory. Removal requires the exact installed version.
 Projects and virtual environments using a removed interpreter need to
 select an available runtime and recreate their environment.
 
+### `ev venv [directory]`
+
+Create an empty virtual environment in `.venv` in the current directory.
+Give a different destination as the positional argument. The parent must
+exist, and the destination must be new. Evok uses the project pin or a
+compatible installed interpreter by default.
+
+```bash
+ev venv --python3.11.8
+ev venv --python 3.11.8 path/to/environment
+```
+
+An exact version requires that patch on the system or in the managed store.
+Use `ev python install` to install a missing version before creating the
+environment.
+
 ### `ev add <requirements...>` and `ev remove <packages...>`
 
 Edit the static `[project].dependencies` array. Use `--project` to select a
