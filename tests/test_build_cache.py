@@ -13,7 +13,7 @@ from evok_build import Builder
 from evok import build_cache
 from evok.build_cache import build_declared_cached, build_native_cached
 from evok.cli import main
-from evok.declared_build import build_declared
+from evok.declared_build import BuildError, build_declared
 
 
 def test_native_cache_rebuilds_when_inputs_or_cached_bytes_change(tmp_path, monkeypatch):
@@ -281,6 +281,31 @@ def test_declared_cache_verifies_the_entire_bootstrap_set(tmp_path, wheel_index,
         assert (miss.cache, hit.cache, built.cache) == ("miss", "hit", "disabled")
         assert hit.bootstrap_requirements == hit.requirements == built.requirements == (dependency,)
         assert hit.sha256 == miss.sha256 == built.sha256
+
+    if workspace:
+        shutil.rmtree(backend / "__pycache__", ignore_errors=True)
+        root_manifest = tmp_path / "pyproject.toml"
+        root_config = root_manifest.read_text(encoding="utf-8")
+        stage = build_cache._stage
+
+        def configure_source_after_hit(*args, **kwargs):
+            artifact = stage(*args, **kwargs)
+            assert artifact.cache == "hit"
+            root_manifest.write_text(
+                root_config + '\n[tool.evok.sources]\npackaging = {index = true}\n',
+                encoding="utf-8",
+            )
+            return artifact
+
+        with monkeypatch.context() as changed:
+            changed.setattr(build_cache, "_stage", configure_source_after_hit)
+            with pytest.raises(BuildError, match="Declared backend changed"):
+                build_declared_cached(project, tmp_path / "changed-sources", index_url=wheel_index.url)
+        assert not (tmp_path / "changed-sources").exists()
+        overridden = build_declared_cached(project, tmp_path / "overridden", index_url=wheel_index.url)
+        assert [item.cache for item in overridden.artifacts] == ["disabled", "disabled"]
+        assert [item.sha256 for item in overridden.artifacts] == [item.sha256 for item in warm.artifacts]
+        root_manifest.write_text(root_config, encoding="utf-8")
 
     monkeypatch.setattr(
         "evok.build_cache._QUALIFIED_BOOTSTRAP_WHEEL", (dependency[0], "0" * 64),
