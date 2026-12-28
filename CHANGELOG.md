@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Install, list, and remove verified, managed CPython with `ev python`.
+  Use managed interpreters with the existing version selection options.
 - Reuse qualified declared builds with the verified `packaging==26.4`
   bootstrap wheel alongside either supported Evok Build backend form.
 - Resolve declared Python and platform marker partitions into exact lock
