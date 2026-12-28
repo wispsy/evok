@@ -38,10 +38,10 @@ class Interpreter:
         return self.identity[2]
 
 
-def _inspect(executable: Path) -> Interpreter:
+def _inspect(executable: Path, *, timeout: float = 5) -> Interpreter:
     result = subprocess.run(
         [str(executable), "-I", "-S", "-c", _PROBE + "\nimport json; print(json.dumps(identity))"],
-        capture_output=True, text=True, check=True, timeout=5,
+        capture_output=True, text=True, check=True, timeout=timeout,
     )
     identity = json.loads(result.stdout)
     if not isinstance(identity, list) or len(identity) != 6:

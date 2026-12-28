@@ -21,10 +21,19 @@ from evok.filesystem import is_redirect, open_regular, validate_windows_componen
 from evok.interpreters import _inspect
 from evok.metadata import PyPISimpleClient
 from evok.project_files import project_mutex, replace_project_file
-from evok.python_releases import BUNDLED_RELEASES, HOST_VARIANTS, PythonRelease
+from evok.python_releases import (
+    BUNDLED_RELEASES,
+    HOST_VARIANTS,
+    PythonRelease,
+    discover_releases,
+    inventory_bytes,
+    read_inventory,
+    upstream_releases,
+)
 
 _CHUNK_SIZE = 256 * 1024
 _RECEIPT = ".evok-python.json"
+_INVENTORY_FILE = "inventory.json"
 
 
 def _host_variant() -> str | None:
@@ -143,10 +152,37 @@ class ManagedPythons:
     def available(self) -> tuple[PythonRelease, ...]:
         """List releases for the host in descending version order."""
         variant = _host_variant()
+        if variant is None:
+            return ()
+        cached = read_inventory(self.root / _INVENTORY_FILE) if self._present() else ()
+        releases = {release.key: release for release in (*cached, *BUNDLED_RELEASES)}
         return tuple(sorted(
-            (release for release in BUNDLED_RELEASES if release.variant == variant),
+            (release for release in releases.values() if release.host_variant == variant),
             key=lambda release: release.version_key, reverse=True,
         ))
+
+    def refresh(self, tag: str | None = None) -> int:
+        """Add verified release records while retaining existing archive identities."""
+        return self._extend_inventory(upstream_releases(tag))
+
+    def _extend_inventory(self, incoming: tuple[PythonRelease, ...]) -> int:
+        if not self._present():
+            self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with project_mutex(self.root):
+            path = self.root / _INVENTORY_FILE
+            cached = read_inventory(path)
+            known = {release.key: release for release in (*cached, *BUNDLED_RELEASES)}
+            additions = []
+            for release in incoming:
+                previous = known.get(release.key)
+                if previous is None:
+                    additions.append(release)
+                    known[release.key] = release
+                elif previous.tag == release.tag and previous != release:
+                    raise ValueError(f"Upstream archive identity changed for Python {release.version}")
+            if additions:
+                replace_project_file(path, inventory_bytes((*cached, *additions)))
+            return len(additions)
 
     def _installed(
         self, release: PythonRelease, *, verify_executable: bool = True,
@@ -184,13 +220,20 @@ class ManagedPythons:
             )
 
     def install(self, version: str, *, offline: bool = False) -> InstalledPython:
-        if _host_variant() is None:
+        variant = _host_variant()
+        if variant is None:
             raise ValueError("Managed Python is unavailable for this platform or architecture")
-        candidates = tuple(
-            release for release in self.available() if version in (release.version, release.series)
-        )
+        candidates = self._matching(version)
+        if not candidates and not offline:
+            discovered = discover_releases(version, variant)
+            if discovered:
+                self._extend_inventory(discovered)
+                candidates = self._matching(version)
         if not candidates:
-            raise ValueError(f"Python {version} is unavailable in the managed Python inventory")
+            message = f"Python {version} is unavailable in the managed Python inventory"
+            if offline:
+                raise ValueError(f"{message} offline")
+            raise ValueError(f"{message}. For older bundles, use ev python refresh --tag YYYYMMDD")
         release = candidates[0]
         if not self._present():
             if offline:
@@ -210,7 +253,8 @@ class ManagedPythons:
                 executable = source / release.executable
                 digest = _digest(executable)
                 try:
-                    runtime = _inspect(executable)
+                    # A freshly extracted runtime can take longer to start than PATH candidates.
+                    runtime = _inspect(executable, timeout=30)
                 except (OSError, ValueError, subprocess.SubprocessError) as error:
                     raise ValueError(f"Cannot start verified Python {release.version}: {error}") from error
                 if runtime.version != release.version or runtime.identity[4:] != [
@@ -224,6 +268,11 @@ class ManagedPythons:
                 destination = self.root / release.version
                 source.rename(destination)
         return InstalledPython(release, destination / release.executable)
+
+    def _matching(self, version: str) -> tuple[PythonRelease, ...]:
+        return tuple(
+            release for release in self.available() if version in (release.version, release.series)
+        )
 
     def remove(self, version: str) -> None:
         release = next((release for release in self.available() if release.version == version), None)

@@ -760,12 +760,38 @@ def cmd_python(args: argparse.Namespace) -> int:
         elif args.action == "install":
             runtime = store.install(args.version, offline=args.offline)
             print(f"Installed Python {runtime.release.version} at {runtime.executable}")
+        elif args.action == "refresh":
+            count = store.refresh(args.tag)
+            print(f"Added {count} archive records to the managed Python inventory")
         else:
             store.remove(args.version)
             print(f"Removed Python {args.version}")
     except (OSError, ValueError) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1
+    return 0
+
+
+def cmd_venv(args: argparse.Namespace) -> int:
+    import os
+    import shutil
+    import venv
+
+    destination = Path(args.path).expanduser().absolute()
+    try:
+        destination.mkdir()
+        try:
+            venv.EnvBuilder(symlinks=os.name != "nt").create(destination)
+        except BaseException:
+            shutil.rmtree(destination, ignore_errors=True)
+            raise
+    except FileExistsError:
+        print(f"Error: Virtual environment destination already exists: {destination}", file=sys.stderr)
+        return 1
+    except (OSError, ValueError) as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return 1
+    print(f"Created virtual environment at {destination}")
     return 0
 
 
@@ -808,8 +834,9 @@ def _operation_interpreter(args: argparse.Namespace):
     from evok.project import Project, find_project
     from evok.workspace import Workspace
 
+    request = args.with_python
     if args.command == "tool":
-        return select_interpreter(args.with_python, None, None)
+        return select_interpreter(request, None, None)
 
     script = getattr(args, "script", None)
     if script is not None:
@@ -819,20 +846,24 @@ def _operation_interpreter(args: argparse.Namespace):
         metadata = read_script_metadata(path)
         if metadata is not None or args.command == "lock":
             requires = metadata.requires_python if metadata is not None else None
-            return select_interpreter(args.with_python, path.parent, requires)
+            return select_interpreter(request, path.parent, requires)
         directory = path.parent
     elif args.command == "exec":
         directory = Path(args.project or ".").expanduser().resolve()
+    elif args.command == "venv":
+        directory = Path.cwd()
+        if args.python is not None:
+            request = args.python
     else:
         root = environment_root(args.path)
         project = Project.load(root)
-        return select_interpreter(args.with_python, root, project.metadata.requires_python)
+        return select_interpreter(request, root, project.metadata.requires_python)
 
     workspace = Workspace.discover(directory)
     project = workspace.root_project if workspace is not None else find_project(directory)
     if project is not None:
-        return select_interpreter(args.with_python, project.root, project.metadata.requires_python)
-    return select_interpreter(args.with_python, directory, None)
+        return select_interpreter(request, project.root, project.metadata.requires_python)
+    return select_interpreter(request, directory, None)
 
 
 def main(argv: list[str] | None = None, *, _selected: bool = False) -> int:
@@ -845,6 +876,17 @@ def main(argv: list[str] | None = None, *, _selected: bool = False) -> int:
     if argv and argv[0] in ("-v", "--version"):
         print(f"evok {__version__}")
         return 0
+
+    if argv and argv[0] == "venv":
+        from evok.interpreters import _VERSION
+
+        argv = list(argv)
+        for index, argument in enumerate(argv[1:], start=1):
+            if argument == "--":
+                break
+            version = argument.removeprefix("--python")
+            if version != argument and _VERSION.fullmatch(version):
+                argv[index] = f"--python={version}"
 
     parser = argparse.ArgumentParser(
         prog="ev",
@@ -1060,11 +1102,19 @@ def main(argv: list[str] | None = None, *, _selected: bool = False) -> int:
     python_actions = p_python.add_subparsers(dest="action", required=True)
     p_python_list = python_actions.add_parser("list", help="List verified managed installations")
     p_python_list.add_argument("--available", action="store_true", help="List inventory versions")
+    p_python_refresh = python_actions.add_parser("refresh", help="Refresh available CPython releases")
+    p_python_refresh.add_argument("--tag", metavar="YYYYMMDD", help="Refresh a specific upstream release")
     p_python_install = python_actions.add_parser("install", help="Install a release from the inventory")
     p_python_install.add_argument("version", help="Inventory version, such as 3.11 or 3.11.18")
     p_python_install.add_argument("--offline", action="store_true", help="Use an existing installation")
     p_python_remove = python_actions.add_parser("remove", help="Remove a managed installation")
     p_python_remove.add_argument("version", help="Exact installed version, such as 3.11.18")
+
+    p_venv = subparsers.add_parser(
+        "venv", help="Create a virtual environment", allow_abbrev=False,
+    )
+    p_venv.add_argument("path", nargs="?", default=".venv", help="New environment directory")
+    p_venv.add_argument("--python", metavar="VERSION", help="Installed CPython version or executable")
 
     # info
     subparsers.add_parser("info", help="Display runtime environment and filesystem capabilities")
@@ -1078,7 +1128,7 @@ def main(argv: list[str] | None = None, *, _selected: bool = False) -> int:
         parser.print_help()
         return 0
 
-    manages_python = parsed.command in {"lock", "install", "sync", "run", "exec"} or (
+    manages_python = parsed.command in {"lock", "install", "sync", "run", "exec", "venv"} or (
         parsed.command == "tool" and parsed.action in {"run", "install", "upgrade"}
     )
     foreign = parsed.command == "lock" and (
@@ -1089,7 +1139,9 @@ def main(argv: list[str] | None = None, *, _selected: bool = False) -> int:
         or parsed.free_threaded or parsed.debug or parsed.targets is not None
     )
     if parsed.with_python is not None and (not manages_python or foreign):
-        parser.error("--with-python requires a local lock, install, sync, run, exec or tool operation")
+        parser.error("--with-python requires a local lock, install, sync, run, exec, venv or tool operation")
+    if parsed.command == "venv" and parsed.with_python is not None and parsed.python is not None:
+        parser.error("Use either --with-python or venv --python")
     if manages_python and not foreign and not _selected:
         import subprocess
 
@@ -1123,6 +1175,7 @@ def main(argv: list[str] | None = None, *, _selected: bool = False) -> int:
         "exec": cmd_exec,
         "tool": cmd_tool,
         "python": cmd_python,
+        "venv": cmd_venv,
         "info": cmd_info,
     }
 

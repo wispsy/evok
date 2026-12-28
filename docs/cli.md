@@ -450,6 +450,7 @@ for resolution, independent of installed interpreter selection.
 
 ```bash
 ev python list --available
+ev python refresh
 ev python install 3.11
 ev python install 3.14.11
 ev python list
@@ -467,12 +468,38 @@ Installation verifies the archive and checks the new interpreter before
 activating it. With `--offline`, a major/minor version selects the newest
 installed patch in the series.
 
+`ev python refresh` adds stable releases from the latest Python Build
+Standalone bundle. Use `ev python refresh --tag YYYYMMDD` for a specific
+upstream bundle. Evok records supported archives with a size and upstream
+SHA-256 and retains previously recorded archives for each exact version.
+The inventory is stored in the managed Python directory. Listing available
+versions and reusing installed versions require no network access.
+An online install of a version missing from the local inventory searches
+up to 25 recent upstream bundles for a verified archive on your platform.
+For earlier patches, refresh the bundle that contains the version first.
+
 Managed Python lives under `$XDG_DATA_HOME/evok/python` on Unix
 (`~/.local/share/evok/python` by default) or under
 `%LOCALAPPDATA%/evok/python` on Windows. Set `EVOK_PYTHON_DIR` to use
 a different directory. Removal requires the exact installed version.
 Projects and virtual environments using a removed interpreter need to
 select an available runtime and recreate their environment.
+
+### `ev venv [directory]`
+
+Create an empty virtual environment in `.venv` in the current directory.
+Give a different destination as the positional argument. The parent must
+exist, and the destination must be new. Evok uses the project pin or a
+compatible installed interpreter by default.
+
+```bash
+ev venv --python3.11.8
+ev venv --python 3.11.8 path/to/environment
+```
+
+An exact version requires that patch on the system or in the managed store.
+Use `ev python install` to install a missing version before creating the
+environment.
 
 ### `ev add <requirements...>` and `ev remove <packages...>`
 
