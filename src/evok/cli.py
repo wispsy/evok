@@ -170,7 +170,7 @@ def cmd_build_declared(args: argparse.Namespace, directory: Path, dist: Path) ->
                 raise ValueError("--receipt requires executing the declared build")
             print(preview_declared(directory, dist, config_keys=tuple(sorted(settings))))
             if args.cache:
-                print("Cache reuse requires a matching source-only Evok Build backend.")
+                print("Cache reuse requires a qualified Evok Build backend.")
             return 0
         build = build_declared_cached if args.cache else build_declared
         receipt = build(
