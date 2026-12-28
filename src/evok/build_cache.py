@@ -32,10 +32,10 @@ from evok.install import InstallInputs, _resolve_install
 from evok.metadata import PyPISimpleClient
 from evok.project import Project
 from evok.project_files import project_mutex, replace_project_file
-from evok.resolver import canonical_name
+from evok.resolver import canonical_name, dependency_name
 from evok.targets import ResolutionTarget, TargetContext
 from evok.wheel_install import plan_wheel_install
-from evok.workspace import Workspace
+from evok.workspace import Workspace, declared_indexes
 
 # Source inventory of the independently qualified Evok Build 0.2.2 backend.
 _QUALIFIED_DECLARED_BACKEND = "986e9fb14ad130ea871b60012a0f484ba6d9d0319966369db2138aeda2a905db"
@@ -168,6 +168,18 @@ def _matching_backend(path: Path, fingerprint: tuple[tuple[str, str], ...]) -> b
     return tuple((file.name, _digest(file)) for file in files) == fingerprint
 
 
+def _uses_default_bootstrap_sources(project: Project) -> bool:
+    workspace = Workspace.discover(project.root)
+    if workspace is None:
+        return True
+    names = {dependency_name(requirement) for requirement in project.build_system.requires}
+    return (
+        not workspace.sources
+        and not declared_indexes(workspace.root_project)
+        and names.isdisjoint(workspace.projects)
+    )
+
+
 def _verified_bootstrap(
     project: Project, requires: tuple[str, ...], index_url: str, *, vendored: bool,
 ) -> tuple[tuple[str, str], ...] | None:
@@ -186,7 +198,7 @@ def _verified_bootstrap(
             return None
         pins.remove(("evok-build", "0.2.2"))
         expected.add(_QUALIFIED_BACKEND_WHEEL)
-    if pins or len(expected) != len(requires):
+    if pins or len(expected) != len(requires) or not _uses_default_bootstrap_sources(project):
         return None
 
     context = TargetContext(ResolutionTarget.current())
@@ -222,10 +234,8 @@ def build_declared_cached(
             if vendored or not paths:
                 if not requires:
                     identities = () if vendored else None
-                elif Workspace.discover(project.root) is None:
-                    identities = _verified_bootstrap(project, requires, index_url, vendored=vendored)
                 else:
-                    identities = None
+                    identities = _verified_bootstrap(project, requires, index_url, vendored=vendored)
                 if identities is not None:
                     return _build_cached(
                         project, destination, backend_paths=paths, requirements=identities,
@@ -281,7 +291,7 @@ def _build_cached(
             if (
                 current_paths != backend_paths
                 or any(not _matching_backend(path, current_backend) for path in backend_paths)
-                or (requirements and Workspace.discover(project.root) is not None)
+                or (requirements and not _uses_default_bootstrap_sources(current))
             ):
                 raise BuildError("Declared backend changed while preparing cached artifacts")
             files = {}

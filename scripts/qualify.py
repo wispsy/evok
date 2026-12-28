@@ -34,7 +34,7 @@ def backend_wheels(directory: Path | None) -> list[str]:
 
 
 def qualify_pinned_cache(python: Path) -> None:
-    """Compare cold and warm builds with uv using the published pinned backend."""
+    """Compare standalone and workspace cache output with the published backend."""
     with tempfile.TemporaryDirectory(prefix="evok-pinned-cache-") as temporary:
         outside = Path(temporary)
         project = outside / "project"
@@ -52,31 +52,37 @@ def qualify_pinned_cache(python: Path) -> None:
             "uv", "build", "--force-pep517", "--no-config", "--python", str(python),
             "--sdist", "--wheel", "--out-dir", str(reference),
         ], project)
-        previous = None
-        for kind, status in (("cold", "miss"), ("warm", "hit")):
-            output = outside / kind
-            receipt = outside / f"{kind}.json"
-            subprocess.run(
-                [str(python), "-I", "-m", "evok", "build", "--backend", "declared", "--cache",
-                 "--dist", str(output), "--receipt", str(receipt)],
-                cwd=project, env=os.environ | {"EVOK_CACHE_DIR": str(outside / "cache")},
-                check=True, timeout=180,
-            )
-            artifacts = json.loads(receipt.read_bytes())["artifacts"]
-            assert {item["target"] for item in artifacts} == {"wheel", "sdist"}
-            inputs = {}
-            for item in artifacts:
-                name = item["filename"]
-                assert (output / name).read_bytes() == (reference / name).read_bytes(), name
-                assert item["cache"] == status and item["input_sha256"], item
-                assert item["requirements"] == item["bootstrap_requirements"], item
-                assert [wheel[0] for wheel in item["requirements"]] == [
-                    "evok_build-0.2.2-py3-none-any.whl", "packaging-26.4-py3-none-any.whl",
-                ], item
-                inputs[name] = item["input_sha256"]
-            assert previous is None or inputs == previous
-            previous = inputs
-    print("Pinned backend cold and warm artifacts match uv", flush=True)
+        for scope in ("standalone", "workspace"):
+            if scope == "workspace":
+                (outside / "pyproject.toml").write_text(
+                    '[tool.evok.workspace]\npackage = false\nmembers = ["project"]\n',
+                    encoding="utf-8",
+                )
+            previous = None
+            for kind, status in (("cold", "miss"), ("warm", "hit")):
+                output = outside / f"{scope}-{kind}"
+                receipt = outside / f"{scope}-{kind}.json"
+                subprocess.run(
+                    [str(python), "-I", "-m", "evok", "build", "--backend", "declared", "--cache",
+                     "--dist", str(output), "--receipt", str(receipt)],
+                    cwd=project, env=os.environ | {"EVOK_CACHE_DIR": str(outside / f"{scope}-cache")},
+                    check=True, timeout=180,
+                )
+                artifacts = json.loads(receipt.read_bytes())["artifacts"]
+                assert {item["target"] for item in artifacts} == {"wheel", "sdist"}
+                inputs = {}
+                for item in artifacts:
+                    name = item["filename"]
+                    assert (output / name).read_bytes() == (reference / name).read_bytes(), name
+                    assert item["cache"] == status and item["input_sha256"], item
+                    assert item["requirements"] == item["bootstrap_requirements"], item
+                    assert [wheel[0] for wheel in item["requirements"]] == [
+                        "evok_build-0.2.2-py3-none-any.whl", "packaging-26.4-py3-none-any.whl",
+                    ], item
+                    inputs[name] = item["input_sha256"]
+                assert previous is None or inputs == previous
+                previous = inputs
+            print(f"Pinned {scope} backend cold and warm artifacts match uv", flush=True)
 
 
 def main():
