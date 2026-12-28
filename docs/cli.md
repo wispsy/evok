@@ -609,6 +609,40 @@ the running interpreter. A host outside the recorded selections fails.
 If multiple entries match, pass a target name explicitly. This selection
 reads the existing lock and does not resolve or download wheels.
 
+For marker partitions, use the same `--targets` option with a manifest that
+lists Python versions, platform settings, and disjoint environment markers.
+For example, the following records four selections with names such as
+`legacy-linux-py3_12` and `modern-windows-py3_13`.
+
+```toml
+[matrix]
+python = ["3.12", "3.13"]
+
+[platforms.linux]
+platform = "linux"
+architecture = "x86_64"
+platform_version = "2.17"
+
+[platforms.windows]
+platform = "windows"
+architecture = "AMD64"
+
+[partitions]
+legacy = "python_version < '3.13'"
+modern = "python_version >= '3.13'"
+```
+
+Every platform and Python combination must match exactly one partition.
+Partition predicates use `python_version`, `sys_platform`, `platform_system`,
+or `os_name`. The resolver applies the project's dependency markers and extras
+independently in each selection. A conflict within any selection stops the
+lock operation. Target Python installations are unnecessary for wheel
+resolution. The matrix accepts one stable representative per Python minor,
+with an optional patch version. For multiple representatives in the same
+minor, use explicitly named targets and select the appropriate snapshot.
+Replay checks the actual interpreter, recorded marker outcomes, and locked
+artifacts as with explicitly named targets.
+
 ### `ev env`
 
 `list` shows completed environments, and `inspect [name]` shows an environment's

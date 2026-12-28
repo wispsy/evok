@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Resolve declared Python and platform marker partitions into exact lock
+  selections with `ev lock --targets`.
 - Install, list, upgrade, roll back, and remove user-wide tools with `ev tool`.
   Executable wrappers dispatch to isolated installations on Linux, macOS,
   and Windows.

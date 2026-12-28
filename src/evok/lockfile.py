@@ -26,13 +26,13 @@ from evok.index import (
     sdist_version,
 )
 from evok.install import EditableProject, InstallInputs, InstallPlan, _provision, _resolve_install
-from evok.markers import marker_environment
+from evok.markers import marker_applies, marker_environment
 from evok.metadata import PyPISimpleClient, _validate_index_url
 from evok.pep440 import BitPackedVersion
 from evok.project import Project
 from evok.project_env import _ENV_NAME, ProjectEnvironments, environment_lease
 from evok.project_files import project_mutex, replace_project_file
-from evok.resolver import Requirement, canonical_name
+from evok.resolver import Requirement, ResolutionError, canonical_name
 from evok.targets import LockedTarget, ResolutionTarget, TargetContext, TargetMismatch
 from evok.wheel_tags import HostTags, WheelName
 from evok.workspace import Workspace
@@ -42,6 +42,8 @@ _TRANSACTION = ".evok-install-transaction.json"
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 _TARGET_NAME = re.compile(r"[a-z0-9][a-z0-9_-]*")
 _MATRIX_VERSION = 10
+_PARTITION_PYTHON = re.compile(r"3\.(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*))?")
+_PARTITION_MARKERS = {"python_version", "sys_platform", "platform_system", "os_name"}
 
 
 def _wheel_record(wheel: WheelFile) -> dict:
@@ -596,7 +598,13 @@ def plan_lock_matrix(
     _check_target_names(list(targets))
     selections = []
     for name, target in sorted(targets.items()):
-        selections.append((name, plan_lock(project, index_url=index_url, groups=groups, target=target)))
+        try:
+            snapshot = plan_lock(project, index_url=index_url, groups=groups, target=target)
+        except ResolutionError as error:
+            raise ResolutionError(f"Lock target {name!r}: {error}") from error
+        except ValueError as error:
+            raise ValueError(f"Lock target {name!r}: {error}") from error
+        selections.append((name, snapshot))
     return LockMatrix(tuple(selections))
 
 
@@ -604,8 +612,10 @@ def load_lock_targets(path: Path) -> dict[str, ResolutionTarget]:
     """Read the declared targets from a TOML manifest."""
     with path.open("rb") as stream:
         data = tomllib.load(stream)
+    if set(data) == {"matrix", "platforms", "partitions"}:
+        return _expand_lock_partitions(data)
     if set(data) != {"targets"} or not isinstance(data["targets"], dict):
-        raise ValueError("Expected a [targets] table in the lock target manifest")
+        raise ValueError("Expected [targets] or [matrix], [platforms] and [partitions]")
     targets = {}
     for name, fields in data["targets"].items():
         if not isinstance(fields, dict):
@@ -614,6 +624,67 @@ def load_lock_targets(path: Path) -> dict[str, ResolutionTarget]:
             targets[name] = ResolutionTarget(**({"implementation": "cpython"} | fields))
         except (TypeError, ValueError) as error:
             raise ValueError(f"Invalid lock target {name!r}: {error}") from error
+    return targets
+
+
+def _expand_lock_partitions(data: dict) -> dict[str, ResolutionTarget]:
+    matrix, platforms, partitions = (data[key] for key in ("matrix", "platforms", "partitions"))
+    if not all(isinstance(table, dict) and table for table in (matrix, platforms, partitions)):
+        raise ValueError("Partitioned lock manifests require nonempty matrix, platforms and partitions tables")
+    versions = matrix.get("python")
+    if set(matrix) != {"python"} or not isinstance(versions, list) or not versions or any(
+        not isinstance(version, str) or not _PARTITION_PYTHON.fullmatch(version) for version in versions
+    ):
+        raise ValueError("Matrix Python must list stable versions, with optional patch versions")
+    minors = [version.split(".")[1] for version in versions]
+    if len(set(minors)) != len(versions):
+        raise ValueError("Matrix Python must specify one version per Python minor")
+    if any(not _TARGET_NAME.fullmatch(label) for label in (*platforms, *partitions)):
+        raise ValueError("Invalid platform or partition name")
+    if any(not isinstance(marker, str) or not marker.strip() for marker in partitions.values()):
+        raise ValueError("Each lock partition needs a nonempty marker")
+
+    targets = {}
+    used = set()
+    for python, minor in zip(versions, minors, strict=True):
+        seen_abis = set()
+        for platform, fields in sorted(platforms.items()):
+            if not isinstance(fields, dict) or "python" in fields:
+                raise ValueError(f"Invalid settings for matrix platform {platform!r}")
+            try:
+                target = ResolutionTarget(
+                    python=python, **({"implementation": "cpython"} | fields),
+                )
+            except (TypeError, ValueError) as error:
+                raise ValueError(f"Invalid matrix platform {platform!r}: {error}") from error
+            abi = replace(target.tags, platform_version=None)
+            if abi in seen_abis:
+                raise ValueError(f"Duplicate platform ABI for matrix platform {platform!r}")
+            seen_abis.add(abi)
+            environment = {
+                name: value for name, value in target.markers().items() if name in _PARTITION_MARKERS
+            }
+            matches = []
+            for name, marker in sorted(partitions.items()):
+                try:
+                    if marker_applies(marker, environment):
+                        matches.append(name)
+                except ValueError as error:
+                    raise ValueError(f"Invalid lock partition {name!r}: {error}") from error
+            cell = f"{platform}-py3_{minor}"
+            if len(matches) != 1:
+                if matches:
+                    raise ValueError(f"Overlapping lock partitions for {cell}: {', '.join(matches)}")
+                raise ValueError(f"No lock partition covers {cell}")
+            name, = matches
+            used.add(name)
+            label = f"{name}-{cell}"
+            if label in targets:
+                raise ValueError(f"Duplicate generated lock target {label!r}")
+            targets[label] = target
+    if unused := partitions.keys() - used:
+        raise ValueError(f"Lock partitions cover no targets: {', '.join(sorted(unused))}")
+    _check_target_names(list(targets))
     return targets
 
 
