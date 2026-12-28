@@ -288,6 +288,10 @@ build requirements. A standalone project can also use `evok_build.backend`
 with `requires = ["evok-build==0.2.2"]` and no `backend-path`. For a pinned
 backend, Evok resolves the requirement on the selected index and verifies
 the published wheel digest before using the cache, including on a warm build.
+Standalone projects can also declare the qualified `packaging==26.4`
+bootstrap wheel with either backend form. Evok verifies the complete set
+of bootstrap wheel digests and includes it in each artifact's cache identity
+and receipt. Other dependency sets run the isolated hooks on every build.
 
 Both forms use the equivalent native build path for projects without Evok
 source settings. The qualified hooks ignore config settings. The cache keys
