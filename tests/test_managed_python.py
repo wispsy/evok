@@ -92,6 +92,19 @@ def test_managed_python_refuses_archive_paths(managed, tmp_path, path):
     assert not (tmp_path / "escape").exists()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the Windows release contains regular files")
+def test_managed_python_extracts_links_without_directory_members(managed, tmp_path):
+    _, release, _ = managed
+    link = tarfile.TarInfo("python/aliases/nested/python")
+    link.type = tarfile.SYMTYPE
+    link.linkname = "../../" + release.executable.as_posix()
+    archive = tmp_path / "python.tgz"
+    archive.write_bytes(_fixture_archive(release.executable, [link]))
+    source = managed_python._extract(archive, tmp_path / "stage")
+    assert (source / "aliases/nested/python").resolve() == source / release.executable
+    assert (source / "aliases/nested/python").read_bytes() == b"fixture interpreter"
+
+
 def test_python_commands_and_selection_preserve_system_interpreters(
     managed, monkeypatch, tmp_path, capsys,
 ):

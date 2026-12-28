@@ -142,7 +142,9 @@ def _extract(archive: Path, stage: Path) -> Path:
                     or target not in members or not members[target].isfile()
                 ):
                     raise ValueError(f"Unsupported Python archive link: {member.name!r}")
-                stage.joinpath(*path.parts).symlink_to(link)
+                destination = stage.joinpath(*path.parts)
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.symlink_to(link)
     except (tarfile.TarError, EOFError) as error:
         raise ValueError("Invalid Python release archive") from error
     return stage / root

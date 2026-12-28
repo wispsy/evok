@@ -43,13 +43,17 @@ def main() -> None:
         )
         (project / ".python-version").write_text("3.11.18\n", encoding="utf-8")
         (project / "check.py").write_text(
-            "import platform\nprint(platform.python_version())\n", encoding="utf-8",
+            "import json, platform, sys\n"
+            "print(json.dumps([platform.python_version(), sys.base_prefix]))\n",
+            encoding="utf-8",
         )
         ev("lock")
         lock = json.loads((project / "evok.lock").read_bytes())
         assert lock["target"]["target"]["python"] == version
         ev("sync")
-        assert ev("run", "check.py").stdout.strip() == version
+        running_version, base = json.loads(ev("run", "check.py").stdout)
+        assert running_version == version
+        assert Path(base).resolve() == (root / "pythons" / version).resolve()
 
         ev("python", "remove", "3.11.18")
         assert ev("python", "list").stdout == ""
