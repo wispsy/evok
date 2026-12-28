@@ -13,7 +13,7 @@ from evok_build import Builder
 from evok import build_cache
 from evok.build_cache import build_declared_cached, build_native_cached
 from evok.cli import main
-from evok.declared_build import build_declared
+from evok.declared_build import BuildError, build_declared
 
 
 def test_native_cache_rebuilds_when_inputs_or_cached_bytes_change(tmp_path, monkeypatch):
@@ -133,7 +133,7 @@ build_sdist(output)
     assert [item.cache for item in repaired.artifacts] == ["miss", "miss"]
     assert [item.sha256 for item in repaired.artifacts] == [wheel["sha256"], source_archive["sha256"]]
 
-    interrupted_cache = tmp_path / "interrupted-cache"
+    interrupted_cache = tmp_path / "retry"
     monkeypatch.setenv("EVOK_CACHE_DIR", str(interrupted_cache))
 
     def fail_receipt(path, _data):
@@ -249,7 +249,8 @@ def test_declared_cache_checks_the_selected_pinned_backend(wheel_index, tmp_path
     assert [item.cache for item in floating.artifacts] == ["disabled", "disabled"]
 
 
-def test_declared_cache_verifies_the_entire_bootstrap_set(tmp_path, wheel_index, monkeypatch):
+@pytest.mark.parametrize("workspace", [False, True], ids=["standalone", "workspace"])
+def test_declared_cache_verifies_the_entire_bootstrap_set(tmp_path, wheel_index, monkeypatch, workspace):
     project = tmp_path / "project"
     package = project / "src" / "example"
     package.mkdir(parents=True)
@@ -263,6 +264,10 @@ def test_declared_cache_verifies_the_entire_bootstrap_set(tmp_path, wheel_index,
         'backend-path=["vendor"]\n[tool.evok-build]\nsource-include=["vendor/**"]\n',
         encoding="utf-8",
     )
+    if workspace:
+        (tmp_path / "pyproject.toml").write_text(
+            '[tool.evok.workspace]\npackage=false\nmembers=["project"]\n', encoding="utf-8",
+        )
     wheel_url = wheel_index.add("packaging", "26.4")
     record, = wheel_index.files["packaging"]
     dependency = record["filename"], record["hashes"]["sha256"]
@@ -276,6 +281,31 @@ def test_declared_cache_verifies_the_entire_bootstrap_set(tmp_path, wheel_index,
         assert (miss.cache, hit.cache, built.cache) == ("miss", "hit", "disabled")
         assert hit.bootstrap_requirements == hit.requirements == built.requirements == (dependency,)
         assert hit.sha256 == miss.sha256 == built.sha256
+
+    if workspace:
+        shutil.rmtree(backend / "__pycache__", ignore_errors=True)
+        root_manifest = tmp_path / "pyproject.toml"
+        root_config = root_manifest.read_text(encoding="utf-8")
+        stage = build_cache._stage
+
+        def configure_source_after_hit(*args, **kwargs):
+            artifact = stage(*args, **kwargs)
+            assert artifact.cache == "hit"
+            root_manifest.write_text(
+                root_config + '\n[tool.evok.sources]\npackaging = {index = true}\n',
+                encoding="utf-8",
+            )
+            return artifact
+
+        with monkeypatch.context() as changed:
+            changed.setattr(build_cache, "_stage", configure_source_after_hit)
+            with pytest.raises(BuildError, match="Declared backend changed"):
+                build_declared_cached(project, tmp_path / "changed-sources", index_url=wheel_index.url)
+        assert not (tmp_path / "changed-sources").exists()
+        overridden = build_declared_cached(project, tmp_path / "overridden", index_url=wheel_index.url)
+        assert [item.cache for item in overridden.artifacts] == ["disabled", "disabled"]
+        assert [item.sha256 for item in overridden.artifacts] == [item.sha256 for item in warm.artifacts]
+        root_manifest.write_text(root_config, encoding="utf-8")
 
     monkeypatch.setattr(
         "evok.build_cache._QUALIFIED_BOOTSTRAP_WHEEL", (dependency[0], "0" * 64),
