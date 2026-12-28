@@ -18,6 +18,24 @@ from evok.targets import ResolutionTarget
 
 
 @contextmanager
+def provision_standalone(
+    root: Path, config: str, *, index: str, lock: Lockfile | None = None,
+) -> Iterator[tuple[InstallPlan, Path]]:
+    """Prepare a standalone project at its permanent path and lease its environment."""
+    pyproject = root / "pyproject.toml"
+    data = config.encode()
+    root.mkdir(exist_ok=True, mode=0o700)
+    if not pyproject.is_file():
+        replace_project_file(pyproject, data)
+    elif pyproject.read_bytes() != data:
+        raise ValueError(f"Standalone project configuration differs at {pyproject}")
+    if lock is None and not (root / LOCK_NAME).is_file():
+        lock = plan_lock(root, index_url=index)
+    with locked_environment(root, update=lock) as environment:
+        yield environment
+
+
+@contextmanager
 def standalone_environment(
     config: str, *, index: str, target: ResolutionTarget,
     cache_name: str, identity_label: str, lock: Lockfile | None = None,
@@ -33,16 +51,10 @@ def standalone_environment(
     root = cache / identity[:24]
     coordination = cache / ".locks" / root.name
     coordination.mkdir(parents=True, exist_ok=True, mode=0o700)
-    pyproject = root / "pyproject.toml"
-    data = f"# {identity_label}: {identity}\n{config}".encode()
     with ExitStack() as stack:
         with project_mutex(coordination):
-            root.mkdir(exist_ok=True, mode=0o700)
-            if not pyproject.is_file():
-                replace_project_file(pyproject, data)
-            elif pyproject.read_bytes() != data:
-                raise ValueError(f"Cached standalone project configuration differs at {pyproject}")
-            if lock is None and not (root / LOCK_NAME).is_file():
-                lock = plan_lock(root, index_url=index)
-            environment = stack.enter_context(locked_environment(root, update=lock))
+            declaration = f"# {identity_label}: {identity}\n{config}"
+            environment = stack.enter_context(
+                provision_standalone(root, declaration, index=index, lock=lock)
+            )
         yield environment

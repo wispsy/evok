@@ -12,14 +12,19 @@ New-Item -ItemType Directory $scratch | Out-Null
 
 try {
     foreach ($arch in @{ amd64 = 'x64'; arm64 = 'x64_arm64' }.GetEnumerator()) {
-        foreach ($mode in @('console', 'windows')) {
+        foreach ($mode in @('console', 'windows', 'managed')) {
             $executable = Join-Path $output "$($arch.Key)-$mode.exe"
-            $define = if ($mode -eq 'windows') { '/DGUI' } else { '' }
+            $define = switch ($mode) {
+                'windows' { '/DGUI' }
+                'managed' { '/DMANAGED' }
+                default { '' }
+            }
+            $subsystem = if ($mode -eq 'windows') { 'windows' } else { 'console' }
             $command = Join-Path $scratch 'build.cmd'
             @"
 @echo off
 call "$environment" $($arch.Value) >nul || exit /b 1
-cl.exe /nologo /W4 /WX /Od /GS- /Zl /TC $define /Fo"$scratch\launcher.obj" "$source" /link /Brepro /NODEFAULTLIB /ENTRY:launch /SUBSYSTEM:$mode /OUT:"$executable" kernel32.lib
+cl.exe /nologo /W4 /WX /Od /GS- /Zl /TC $define /Fo"$scratch\launcher.obj" "$source" /link /Brepro /NODEFAULTLIB /ENTRY:launch /SUBSYSTEM:$subsystem /OUT:"$executable" kernel32.lib
 "@ | Set-Content -Encoding ascii $command
             & $command
             if ($LASTEXITCODE) { throw "Could not build $($arch.Key) $mode launcher" }

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Install, list, upgrade, roll back, and remove user-wide tools with `ev tool`.
+  Executable wrappers dispatch to isolated installations on Linux, macOS,
+  and Windows.
+
 ## 0.17.0
 
 - Reuse verified declared builds when a standalone project pins the qualified
