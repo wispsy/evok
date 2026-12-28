@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Install, list, and remove verified, managed CPython with `ev python`.
+  Use managed interpreters with the existing version selection options.
 - Resolve declared Python and platform marker partitions into exact lock
   selections with `ev lock --targets`.
 - Install, list, upgrade, roll back, and remove user-wide tools with `ev tool`.

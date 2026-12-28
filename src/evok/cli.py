@@ -745,6 +745,26 @@ def cmd_cache(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_python(args: argparse.Namespace) -> int:
+    from evok.managed_python import ManagedPythons
+
+    store = ManagedPythons()
+    try:
+        if args.action == "list":
+            for runtime in store.installed():
+                print(f"{runtime.release.version}\t{runtime.executable}")
+        elif args.action == "install":
+            runtime = store.install(args.version, offline=args.offline)
+            print(f"Installed Python {runtime.release.version} at {runtime.executable}")
+        else:
+            store.remove(args.version)
+            print(f"Removed Python {args.version}")
+    except (OSError, ValueError) as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def cmd_info(args: argparse.Namespace) -> int:
     """Display runtime environment and filesystem capabilities."""
     import platform
@@ -1032,6 +1052,15 @@ def main(argv: list[str] | None = None, *, _selected: bool = False) -> int:
         )
         managed.add_argument("distribution", help=operand)
 
+    p_python = subparsers.add_parser("python", help="Install and manage verified CPython distributions")
+    python_actions = p_python.add_subparsers(dest="action", required=True)
+    python_actions.add_parser("list", help="List verified managed installations")
+    p_python_install = python_actions.add_parser("install", help="Install a release from the inventory")
+    p_python_install.add_argument("version", help="Inventory version, such as 3.11 or 3.11.18")
+    p_python_install.add_argument("--offline", action="store_true", help="Use an existing installation")
+    p_python_remove = python_actions.add_parser("remove", help="Remove a managed installation")
+    p_python_remove.add_argument("version", help="Exact installed version, such as 3.11.18")
+
     # info
     subparsers.add_parser("info", help="Display runtime environment and filesystem capabilities")
 
@@ -1088,6 +1117,7 @@ def main(argv: list[str] | None = None, *, _selected: bool = False) -> int:
         "run": cmd_run,
         "exec": cmd_exec,
         "tool": cmd_tool,
+        "python": cmd_python,
         "info": cmd_info,
     }
 
