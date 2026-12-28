@@ -26,12 +26,21 @@ from evok.declared_build import (
     build_declared,
 )
 from evok.filesystem import is_redirect
+from evok.install import InstallInputs, _resolve_install
+from evok.metadata import PyPISimpleClient
 from evok.project import Project
 from evok.project_files import project_mutex, replace_project_file
+from evok.targets import ResolutionTarget, TargetContext
 from evok.wheel_install import plan_wheel_install
+from evok.workspace import Workspace
 
 # Source inventory of the independently qualified Evok Build 0.2.2 backend.
 _QUALIFIED_DECLARED_BACKEND = "986e9fb14ad130ea871b60012a0f484ba6d9d0319966369db2138aeda2a905db"
+# Published wheel for the same qualified backend.
+_QUALIFIED_BACKEND_WHEEL = (
+    "evok_build-0.2.2-py3-none-any.whl",
+    "80487c6b32f6600e401c4cc42174f3641552d2d48a548f06bdaf81d1b1c1b3d0",
+)
 
 
 def _digest(path: Path) -> str:
@@ -47,7 +56,10 @@ def _backend_fingerprint() -> tuple[tuple[str, str], ...]:
     )
 
 
-def _identity(project: Project, plan: BuildPlan, backend: tuple) -> str:
+def _identity(
+    project: Project, plan: BuildPlan, backend: tuple,
+    requirements: tuple[tuple[str, str], ...],
+) -> str:
     readme = project.config["project"].get("readme")
     if isinstance(readme, Mapping):
         readme = readme.get("file")
@@ -73,11 +85,14 @@ def _identity(project: Project, plan: BuildPlan, backend: tuple) -> str:
         ],
         "generated": plan.generated,
     }
+    if requirements:
+        inputs["build_requirements"] = requirements
     return hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
 
 
 def _stage(
-    builder: Builder, plan: BuildPlan, key: str, cache: Path, stage: Path
+    builder: Builder, plan: BuildPlan, key: str, cache: Path, stage: Path,
+    requirements: tuple[tuple[str, str], ...],
 ) -> DeclaredArtifact:
     index = cache / "receipt.json"
     stored = cache / plan.filename
@@ -107,7 +122,9 @@ def _stage(
         current = Project.load(plan.project_root)
         if (
             current.config != builder.project.config
-            or _identity(current, Builder(current).plan(plan.target), _backend_fingerprint()) != key
+            or _identity(
+                current, Builder(current).plan(plan.target), _backend_fingerprint(), requirements,
+            ) != key
         ):
             raise BuildError("Native build inputs changed before cache publication")
         with tempfile.TemporaryDirectory(prefix=".write-", dir=cache) as writing:
@@ -122,11 +139,13 @@ def _stage(
         return DeclaredArtifact(plan.target, path, artifact.sha256, (), False, key, "miss")
 
 
+def _qualified_backend(fingerprint: tuple[tuple[str, str], ...]) -> bool:
+    inventory = json.dumps(fingerprint, separators=(",", ":")).encode()
+    return hashlib.sha256(inventory).hexdigest() == _QUALIFIED_DECLARED_BACKEND
+
+
 def _matching_backend(path: Path, fingerprint: tuple[tuple[str, str], ...]) -> bool:
     """Identify a source-only copy of the installed Evok Build implementation."""
-    inventory = json.dumps(fingerprint, separators=(",", ":")).encode()
-    if hashlib.sha256(inventory).hexdigest() != _QUALIFIED_DECLARED_BACKEND:
-        return False
     package = path / "evok_build"
     if is_redirect(package) or not package.is_dir() or set(path.iterdir()) != {package}:
         return False
@@ -145,15 +164,30 @@ def build_declared_cached(
 ) -> BuildReceipt:
     """Reuse native artifacts for a verified equivalent declared backend."""
     project, backend, paths = _load_backend(directory)
+    requires = project.build_system.requires
     if (
         backend == "evok_build.backend"
-        and not project.build_system.requires
         and not config_settings
         and not project.config.get("tool", {}).get("evok")
-        and len(paths) == 1
-        and _matching_backend(paths[0], _backend_fingerprint())
     ):
-        return _build_cached(project, destination, declared_path=paths[0])
+        fingerprint = _backend_fingerprint()
+        if _qualified_backend(fingerprint):
+            if not requires and len(paths) == 1 and _matching_backend(paths[0], fingerprint):
+                return _build_cached(project, destination, backend_paths=paths)
+            if (
+                requires == ("evok-build==0.2.2",)
+                and not paths
+                and Workspace.discover(project.root) is None
+            ):
+                context = TargetContext(ResolutionTarget.current())
+                plan = _resolve_install(InstallInputs(project, requires), index_url, context)
+                identities = tuple((wheel.filename, wheel.sha256) for wheel in plan.wheels)
+                if identities == (_QUALIFIED_BACKEND_WHEEL,):
+                    wheel, = plan.wheels
+                    wheel.download(PyPISimpleClient(plan.index_url))
+                    return _build_cached(
+                        project, destination, backend_paths=(), requirements=identities,
+                    )
     return build_declared(
         directory, destination, index_url=index_url, config_settings=config_settings,
     )
@@ -165,12 +199,15 @@ def build_native_cached(directory: Path | str, destination: Path | str) -> Build
 
 
 def _build_cached(
-    project: Project, destination: Path | str, *, declared_path: Path | None = None,
+    project: Project, destination: Path | str, *, backend_paths: tuple[Path, ...] | None = None,
+    requirements: tuple[tuple[str, str], ...] = (),
 ) -> BuildReceipt:
     builder = Builder(project)
     plans = (builder.plan("wheel"), builder.plan("sdist"))
     backend = _backend_fingerprint()
-    keys = tuple(_identity(project, plan, backend) for plan in plans)
+    if backend_paths is not None and not _qualified_backend(backend):
+        raise BuildError("Declared backend changed while preparing cached artifacts")
+    keys = tuple(_identity(project, plan, backend, requirements) for plan in plans)
     manifest = _digest(project.root / "pyproject.toml")
     cache = default_cache_dir() / "builds"
     cache.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -180,27 +217,33 @@ def _build_cached(
     with tempfile.TemporaryDirectory(prefix="evok-native-build-") as temporary:
         stage = Path(temporary)
         artifacts = tuple(
-            _stage(builder, plan, key, cache / key, stage)
+            _stage(builder, plan, key, cache / key, stage, requirements)
             for plan, key in zip(plans, keys, strict=True)
         )
         current = Project.load(project.root)
         refreshed = Builder(current)
         current_backend = _backend_fingerprint()
         if current.config != project.config or keys != tuple(
-            _identity(current, refreshed.plan(target), current_backend)
+            _identity(current, refreshed.plan(target), current_backend, requirements)
             for target in ("wheel", "sdist")
         ):
             raise BuildError("Native build inputs changed while preparing artifacts")
-        if declared_path is not None:
+        if backend_paths is not None:
             _, _, current_paths = _load_backend(project.root)
-            if current_paths != (declared_path,) or not _matching_backend(declared_path, current_backend):
+            if (
+                current_paths != backend_paths
+                or any(not _matching_backend(path, current_backend) for path in backend_paths)
+                or (requirements and Workspace.discover(project.root) is not None)
+            ):
                 raise BuildError("Declared backend changed while preparing cached artifacts")
             files = {}
             _sdist_metadata(artifacts[1].path, source_files=files)
             artifacts = (
-                replace(artifacts[0], bootstrap_requirements=()),
                 replace(
-                    artifacts[1], bootstrap_requirements=(),
+                    artifacts[0], requirements=requirements, bootstrap_requirements=requirements,
+                ),
+                replace(
+                    artifacts[1], requirements=requirements, bootstrap_requirements=requirements,
                     source_files=tuple(sorted(files.items())),
                 ),
             )
@@ -219,12 +262,13 @@ def _build_cached(
                 for artifact, copy in zip(artifacts, copies, strict=True)
             )
     return BuildReceipt(
-        "evok_build.builder" if declared_path is None else "evok_build.backend",
+        "evok_build.builder" if backend_paths is None else "evok_build.backend",
         manifest,
         sys.version.split()[0],
         sys.implementation.name,
         sysconfig.get_platform(),
         (),
         published,
-        (declared_path.relative_to(project.root).as_posix(),) if declared_path is not None else None,
+        tuple(path.relative_to(project.root).as_posix() for path in backend_paths)
+        if backend_paths is not None else None,
     )
