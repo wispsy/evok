@@ -43,7 +43,8 @@ def qualify_pinned_cache(python: Path) -> None:
         (module / "__init__.py").write_text("value = 1\n", encoding="utf-8")
         (project / "pyproject.toml").write_text(
             '[project]\nname = "cache-fixture"\nversion = "1.0"\n[build-system]\n'
-            'requires = ["evok-build==0.2.2"]\nbuild-backend = "evok_build.backend"\n',
+            'requires = ["evok-build==0.2.2", "packaging==26.4"]\n'
+            'build-backend = "evok_build.backend"\n',
             encoding="utf-8",
         )
         reference = outside / "reference"
@@ -69,9 +70,9 @@ def qualify_pinned_cache(python: Path) -> None:
                 assert (output / name).read_bytes() == (reference / name).read_bytes(), name
                 assert item["cache"] == status and item["input_sha256"], item
                 assert item["requirements"] == item["bootstrap_requirements"], item
-                assert len(item["requirements"]) == 1 and item["requirements"][0][0] == (
-                    "evok_build-0.2.2-py3-none-any.whl"
-                ), item
+                assert [wheel[0] for wheel in item["requirements"]] == [
+                    "evok_build-0.2.2-py3-none-any.whl", "packaging-26.4-py3-none-any.whl",
+                ], item
                 inputs[name] = item["input_sha256"]
             assert previous is None or inputs == previous
             previous = inputs

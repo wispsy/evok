@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import shutil
 import sys
 import sysconfig
@@ -26,10 +27,12 @@ from evok.declared_build import (
     build_declared,
 )
 from evok.filesystem import is_redirect
+from evok.index import WheelFile
 from evok.install import InstallInputs, _resolve_install
 from evok.metadata import PyPISimpleClient
 from evok.project import Project
 from evok.project_files import project_mutex, replace_project_file
+from evok.resolver import canonical_name
 from evok.targets import ResolutionTarget, TargetContext
 from evok.wheel_install import plan_wheel_install
 from evok.workspace import Workspace
@@ -41,6 +44,13 @@ _QUALIFIED_BACKEND_WHEEL = (
     "evok_build-0.2.2-py3-none-any.whl",
     "80487c6b32f6600e401c4cc42174f3641552d2d48a548f06bdaf81d1b1c1b3d0",
 )
+# Independently qualified with Evok Build 0.2.2. This wheel adds no startup hooks
+# or files that overlap the backend, and its contents are pinned by digest.
+_QUALIFIED_BOOTSTRAP_WHEEL = (
+    "packaging-26.4-py3-none-any.whl",
+    "81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2",
+)
+_EXACT_REQUIREMENT = re.compile(r"([A-Za-z0-9_.-]+)\s*==\s*([0-9]+(?:\.[0-9]+)+)")
 
 
 def _digest(path: Path) -> str:
@@ -158,6 +168,40 @@ def _matching_backend(path: Path, fingerprint: tuple[tuple[str, str], ...]) -> b
     return tuple((file.name, _digest(file)) for file in files) == fingerprint
 
 
+def _verified_bootstrap(
+    project: Project, requires: tuple[str, ...], index_url: str, *, vendored: bool,
+) -> tuple[tuple[str, str], ...] | None:
+    pins = set()
+    for declaration in requires:
+        match = _EXACT_REQUIREMENT.fullmatch(declaration.strip())
+        if match is None:
+            return None
+        pins.add((canonical_name(match[1]), match[2]))
+    expected = set()
+    if ("packaging", "26.4") in pins:
+        pins.remove(("packaging", "26.4"))
+        expected.add(_QUALIFIED_BOOTSTRAP_WHEEL)
+    if not vendored:
+        if ("evok-build", "0.2.2") not in pins:
+            return None
+        pins.remove(("evok-build", "0.2.2"))
+        expected.add(_QUALIFIED_BACKEND_WHEEL)
+    if pins or len(expected) != len(requires):
+        return None
+
+    context = TargetContext(ResolutionTarget.current())
+    plan = _resolve_install(InstallInputs(project, requires), index_url, context)
+    identities = tuple(sorted((wheel.filename, wheel.sha256) for wheel in plan.wheels))
+    if set(identities) != expected or len(identities) != len(expected) or any(
+        type(wheel) is not WheelFile for wheel in plan.wheels
+    ):
+        return None
+    client = PyPISimpleClient(plan.index_url)
+    for wheel in plan.wheels:
+        wheel.download(client)
+    return identities
+
+
 def build_declared_cached(
     directory: Path | str,
     destination: Path | str,
@@ -174,23 +218,17 @@ def build_declared_cached(
     ):
         fingerprint = _backend_fingerprint()
         if _qualified_backend(fingerprint):
-            if not requires and len(paths) == 1 and _matching_backend(paths[0], fingerprint):
-                return _build_cached(
-                    project, destination, backend_paths=paths, config_settings=config_settings,
-                )
-            if (
-                requires == ("evok-build==0.2.2",)
-                and not paths
-                and Workspace.discover(project.root) is None
-            ):
-                context = TargetContext(ResolutionTarget.current())
-                plan = _resolve_install(InstallInputs(project, requires), index_url, context)
-                identities = tuple((wheel.filename, wheel.sha256) for wheel in plan.wheels)
-                if identities == (_QUALIFIED_BACKEND_WHEEL,):
-                    wheel, = plan.wheels
-                    wheel.download(PyPISimpleClient(plan.index_url))
+            vendored = len(paths) == 1 and _matching_backend(paths[0], fingerprint)
+            if vendored or not paths:
+                if not requires:
+                    identities = () if vendored else None
+                elif Workspace.discover(project.root) is None:
+                    identities = _verified_bootstrap(project, requires, index_url, vendored=vendored)
+                else:
+                    identities = None
+                if identities is not None:
                     return _build_cached(
-                        project, destination, backend_paths=(), requirements=identities,
+                        project, destination, backend_paths=paths, requirements=identities,
                         config_settings=config_settings,
                     )
     return build_declared(
