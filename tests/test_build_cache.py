@@ -249,7 +249,8 @@ def test_declared_cache_checks_the_selected_pinned_backend(wheel_index, tmp_path
     assert [item.cache for item in floating.artifacts] == ["disabled", "disabled"]
 
 
-def test_declared_cache_verifies_the_entire_bootstrap_set(tmp_path, wheel_index, monkeypatch):
+@pytest.mark.parametrize("workspace", [False, True], ids=["standalone", "workspace"])
+def test_declared_cache_verifies_the_entire_bootstrap_set(tmp_path, wheel_index, monkeypatch, workspace):
     project = tmp_path / "project"
     package = project / "src" / "example"
     package.mkdir(parents=True)
@@ -263,6 +264,10 @@ def test_declared_cache_verifies_the_entire_bootstrap_set(tmp_path, wheel_index,
         'backend-path=["vendor"]\n[tool.evok-build]\nsource-include=["vendor/**"]\n',
         encoding="utf-8",
     )
+    if workspace:
+        (tmp_path / "pyproject.toml").write_text(
+            '[tool.evok.workspace]\npackage=false\nmembers=["project"]\n', encoding="utf-8",
+        )
     wheel_url = wheel_index.add("packaging", "26.4")
     record, = wheel_index.files["packaging"]
     dependency = record["filename"], record["hashes"]["sha256"]
