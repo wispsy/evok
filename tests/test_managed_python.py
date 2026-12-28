@@ -1,5 +1,6 @@
 import hashlib
 import io
+import json
 import platform
 import sys
 import tarfile
@@ -7,10 +8,11 @@ from dataclasses import replace
 
 import pytest
 
-from evok import interpreters, managed_python
+from evok import interpreters, managed_python, python_releases
 from evok.cli import main
 from evok.interpreters import Interpreter
-from evok.managed_python import ManagedPythons, PythonRelease
+from evok.managed_python import ManagedPythons
+from evok.python_releases import PythonRelease
 
 
 def _fixture_archive(executable, additions=()):
@@ -28,15 +30,159 @@ def _fixture_archive(executable, additions=()):
 
 @pytest.fixture
 def managed(tmp_path, monkeypatch):
-    variant = "x86_64-pc-windows-msvc" if sys.platform == "win32" else "fixture-posix"
+    variant = "x86_64-pc-windows-msvc" if sys.platform == "win32" else "aarch64-apple-darwin"
     release = PythonRelease("3.11.18", variant, "", 0)
     archive = _fixture_archive(release.executable)
     release = replace(release, sha256=hashlib.sha256(archive).hexdigest(), size=len(archive))
-    monkeypatch.setattr(managed_python, "_host_release", lambda: release)
-    monkeypatch.setattr(managed_python, "_inspect", lambda executable: Interpreter(executable, [
+    monkeypatch.setattr(managed_python, "_host_variant", lambda: variant)
+    monkeypatch.setattr(managed_python, "BUNDLED_RELEASES", (release,))
+    monkeypatch.setattr(managed_python, "_inspect", lambda executable, **_: Interpreter(executable, [
         str(executable), "cpython", release.version, sys.platform, platform.machine().lower(), 64,
     ]))
     return ManagedPythons(tmp_path / "managed"), release, archive
+
+
+def _upstream_payload(*releases):
+    tag = releases[0].tag
+    return {
+        "tag_name": tag, "draft": False, "prerelease": False,
+        "assets": [{
+            "name": release.url.rsplit("/", 1)[-1].replace("%2B", "+"),
+            "size": release.size,
+            "digest": f"sha256:{release.sha256}",
+            "browser_download_url": "https://example.invalid/ignored",
+        } for release in releases],
+    }
+
+
+def test_python_refresh_preserves_installs_and_keeps_last_good_inventory(managed, monkeypatch):
+    store, bundled, archive = managed
+    newer = replace(bundled, version="3.11.19", tag="20270125")
+    rebuilt = replace(bundled, tag=newer.tag, sha256="1" * 64)
+    unrelated = replace(newer, version="3.11.20", variant="x86_64_v3-unknown-linux-gnu")
+    payload = _upstream_payload(newer, rebuilt, unrelated)
+    requests = []
+
+    def open_response(_client, url, **_headers):
+        requests.append(url)
+        data = json.dumps(payload).encode() if url.startswith("https://api.github.com") else archive
+        return io.BytesIO(data)
+
+    monkeypatch.setattr(managed_python.PyPISimpleClient, "open_response", open_response)
+    first = store.install(bundled.version)
+    monkeypatch.setenv("EVOK_PYTHON_DIR", str(store.root))
+    assert main(["python", "refresh"]) == 0
+    assert requests[-1] == python_releases._RELEASE_API + "/latest"
+    assert store.available() == (newer, bundled)
+    assert store.refresh(newer.tag) == 0
+    assert requests[-1] == python_releases._RELEASE_API + "/tags/" + newer.tag
+    assert store.installed() == (first,)
+    assert store.install("3.11", offline=True) == first
+
+    path = store.root / "inventory.json"
+    saved = path.read_bytes()
+    payload["assets"][0]["digest"] = "sha256:" + "1" * 64
+    with pytest.raises(ValueError, match="archive identity changed"):
+        store.refresh()
+    payload["assets"][0]["size"] = True
+    with pytest.raises(ValueError, match="Invalid archive identity"):
+        store.refresh()
+    with pytest.raises(ValueError, match="YYYYMMDD"):
+        store.refresh("../latest")
+    assert path.read_bytes() == saved
+    assert store.available() == (newer, bundled)
+
+
+def test_python_refresh_uses_upstream_checksum_for_legacy_archive(managed, monkeypatch):
+    store, bundled, _archive = managed
+    legacy = replace(bundled, version="3.11.8", tag="20240224")
+    if legacy.variant.endswith("-windows-msvc"):
+        legacy = replace(legacy, variant=legacy.variant + "-shared")
+    payload = _upstream_payload(legacy)
+    asset = payload["assets"][0]
+    asset["digest"] = None
+    payload["assets"].append({"name": "SHA256SUMS"})
+    checksums = f"{legacy.sha256}  {asset['name']}\n".encode()
+
+    def open_response(_client, url, **_headers):
+        if url.endswith("/SHA256SUMS"):
+            return io.BytesIO(checksums)
+        return io.BytesIO(json.dumps(payload).encode())
+
+    monkeypatch.setattr(managed_python.PyPISimpleClient, "open_response", open_response)
+    assert store.refresh(legacy.tag) == 1
+    assert store.available() == (bundled, legacy)
+
+
+def test_online_install_discovers_missing_version_and_reuses_it_offline(managed, monkeypatch):
+    store, bundled, _archive = managed
+    release = replace(bundled, version="3.14.15", tag="20270301")
+    archive = _fixture_archive(release.executable)
+    release = replace(release, sha256=hashlib.sha256(archive).hexdigest(), size=len(archive))
+    prerelease = _upstream_payload(release) | {"prerelease": True}
+    pages = iter(([prerelease], [_upstream_payload(release)]))
+    requests = []
+
+    def open_response(_client, url, **_headers):
+        requests.append(url)
+        data = archive if url == release.url else json.dumps(next(pages)).encode()
+        return io.BytesIO(data)
+
+    monkeypatch.setattr(python_releases, "_DISCOVERY_PAGE_SIZE", 1)
+    monkeypatch.setattr(managed_python.PyPISimpleClient, "open_response", open_response)
+    monkeypatch.setattr(managed_python, "_inspect", lambda executable, **_: Interpreter(executable, [
+        str(executable), "cpython", release.version, sys.platform, platform.machine().lower(), 64,
+    ]))
+    with pytest.raises(ValueError, match="offline"):
+        store.install(release.version, offline=True)
+    assert requests == [] and not store.root.exists()
+
+    installed = store.install(release.version)
+    assert installed.release == release
+    assert store.available() == (release, bundled)
+    assert ManagedPythons(store.root).install("3.14", offline=True) == installed
+    assert requests == [
+        python_releases._RELEASE_API + "?per_page=1&page=1",
+        python_releases._RELEASE_API + "?per_page=1&page=2",
+        release.url,
+    ]
+
+
+def test_version_selection_keeps_exact_installations_and_reuses_available_patch_offline(
+    managed, monkeypatch, capsys,
+):
+    store, release, archive = managed
+    older = replace(release, version="3.11.9")
+    other_host = replace(release, version="3.11.19", variant="another-host")
+    monkeypatch.setattr(managed_python, "BUNDLED_RELEASES", (older, release, other_host))
+    monkeypatch.setenv("EVOK_PYTHON_DIR", str(store.root))
+    requests = []
+
+    def open_response(_client, url):
+        requests.append(url)
+        return io.BytesIO(archive)
+
+    monkeypatch.setattr(managed_python.PyPISimpleClient, "open_response", open_response)
+    assert main(["python", "list", "--available"]) == 0
+    assert capsys.readouterr().out.splitlines() == [release.version, older.version]
+    assert not store.root.exists()
+    inspect = managed_python._inspect
+
+    def inspect_older(executable, **_):
+        candidate = inspect(executable)
+        candidate.identity[2] = older.version
+        return candidate
+
+    with monkeypatch.context() as patch:
+        patch.setattr(managed_python, "_inspect", inspect_older)
+        first = store.install(older.version)
+    assert store.install("3.11", offline=True) == first
+    second = store.install("3.11")
+    assert store.installed() == (second, first)
+    assert store.install("3.11", offline=True) == second
+    assert requests == [older.url, release.url]
+    store.remove(older.version)
+    assert store.installed() == (second,)
 
 
 def test_managed_python_install_verifies_archive_and_recovers_from_interruption(managed, monkeypatch):
@@ -52,14 +198,15 @@ def test_managed_python_install_verifies_archive_and_recovers_from_interruption(
     with pytest.raises(ValueError, match="unavailable offline"):
         store.install("3.11", offline=True)
     with pytest.raises(ValueError, match="unavailable in the managed Python inventory"):
-        store.install("3.12")
+        store.install("invalid")
     assert requests == [] and not store.root.exists()
     with pytest.raises(ValueError, match="SHA256"):
         store.install("3.11")
     assert not store.installed()
     inspect = managed_python._inspect
 
-    def interrupted(_executable):
+    def interrupted(_executable, *, timeout):
+        assert timeout > 5
         raise KeyboardInterrupt
 
     monkeypatch.setattr(managed_python, "_inspect", interrupted)

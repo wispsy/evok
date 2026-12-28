@@ -21,47 +21,22 @@ from evok.filesystem import is_redirect, open_regular, validate_windows_componen
 from evok.interpreters import _inspect
 from evok.metadata import PyPISimpleClient
 from evok.project_files import project_mutex, replace_project_file
+from evok.python_releases import (
+    BUNDLED_RELEASES,
+    HOST_VARIANTS,
+    PythonRelease,
+    discover_releases,
+    inventory_bytes,
+    read_inventory,
+    upstream_releases,
+)
 
-_RELEASE_URL = "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/"
 _CHUNK_SIZE = 256 * 1024
 _RECEIPT = ".evok-python.json"
+_INVENTORY_FILE = "inventory.json"
 
 
-@dataclass(frozen=True)
-class PythonRelease:
-    version: str
-    variant: str
-    sha256: str
-    size: int
-
-    @property
-    def url(self) -> str:
-        return f"{_RELEASE_URL}cpython-{self.version}%2B20261215-{self.variant}-install_only.tar.gz"
-
-    @property
-    def executable(self) -> Path:
-        if self.variant.endswith("-windows-msvc"):
-            return Path("python.exe")
-        return Path("bin") / f"python{self.version.rpartition('.')[0]}"
-
-
-_INVENTORY = {
-    ("linux", "x86_64"): PythonRelease(
-        "3.11.18", "x86_64-unknown-linux-gnu",
-        "ef9f5f57239a37e2b2cb0d8b46224e0d42726a6cf052eb66031674138bc35388", 44991897,
-    ),
-    ("darwin", "arm64"): PythonRelease(
-        "3.11.18", "aarch64-apple-darwin",
-        "d9fcb9ccd4e3bc66bc775bdf595789bc5bd1a12716d2742a0f071e7f8502446f", 24648928,
-    ),
-    ("win32", "amd64"): PythonRelease(
-        "3.11.18", "x86_64-pc-windows-msvc",
-        "5a58e2f6b1dae96d8c6494b9d6452ef428498a6513a6097a157a6569f7aeb489", 49197934,
-    ),
-}
-
-
-def _host_release() -> PythonRelease | None:
+def _host_variant() -> str | None:
     machine = platform.machine().lower()
     if struct.calcsize("P") != 8:
         return None
@@ -74,7 +49,7 @@ def _host_release() -> PythonRelease | None:
             return None
     if sys.platform == "win32" and machine == "x86_64":
         machine = "amd64"
-    return _INVENTORY.get((sys.platform, machine))
+    return HOST_VARIANTS.get((sys.platform, machine))
 
 
 def _default_root() -> Path:
@@ -174,6 +149,41 @@ class ManagedPythons:
             raise ValueError(f"Expected an ordinary managed Python directory at {self.root}")
         return self.root.is_dir()
 
+    def available(self) -> tuple[PythonRelease, ...]:
+        """List releases for the host in descending version order."""
+        variant = _host_variant()
+        if variant is None:
+            return ()
+        cached = read_inventory(self.root / _INVENTORY_FILE) if self._present() else ()
+        releases = {release.key: release for release in (*cached, *BUNDLED_RELEASES)}
+        return tuple(sorted(
+            (release for release in releases.values() if release.host_variant == variant),
+            key=lambda release: release.version_key, reverse=True,
+        ))
+
+    def refresh(self, tag: str | None = None) -> int:
+        """Add verified release records while retaining existing archive identities."""
+        return self._extend_inventory(upstream_releases(tag))
+
+    def _extend_inventory(self, incoming: tuple[PythonRelease, ...]) -> int:
+        if not self._present():
+            self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with project_mutex(self.root):
+            path = self.root / _INVENTORY_FILE
+            cached = read_inventory(path)
+            known = {release.key: release for release in (*cached, *BUNDLED_RELEASES)}
+            additions = []
+            for release in incoming:
+                previous = known.get(release.key)
+                if previous is None:
+                    additions.append(release)
+                    known[release.key] = release
+                elif previous.tag == release.tag and previous != release:
+                    raise ValueError(f"Upstream archive identity changed for Python {release.version}")
+            if additions:
+                replace_project_file(path, inventory_bytes((*cached, *additions)))
+            return len(additions)
+
     def _installed(
         self, release: PythonRelease, *, verify_executable: bool = True,
     ) -> InstalledPython | None:
@@ -202,26 +212,37 @@ class ManagedPythons:
         return InstalledPython(release, executable)
 
     def installed(self) -> tuple[InstalledPython, ...]:
-        release = _host_release()
-        if release is None or not self._present():
+        if _host_variant() is None or not self._present():
             return ()
         with project_mutex(self.root):
-            installed = self._installed(release)
-            return (installed,) if installed else ()
+            return tuple(
+                installed for release in self.available() if (installed := self._installed(release))
+            )
 
     def install(self, version: str, *, offline: bool = False) -> InstalledPython:
-        release = _host_release()
-        if release is None:
+        variant = _host_variant()
+        if variant is None:
             raise ValueError("Managed Python is unavailable for this platform or architecture")
-        if version not in (release.version, release.version.rpartition(".")[0]):
-            raise ValueError(f"Python {version} is unavailable in the managed Python inventory")
+        candidates = self._matching(version)
+        if not candidates and not offline:
+            discovered = discover_releases(version, variant)
+            if discovered:
+                self._extend_inventory(discovered)
+                candidates = self._matching(version)
+        if not candidates:
+            message = f"Python {version} is unavailable in the managed Python inventory"
+            if offline:
+                raise ValueError(f"{message} offline")
+            raise ValueError(f"{message}. For older bundles, use ev python refresh --tag YYYYMMDD")
+        release = candidates[0]
         if not self._present():
             if offline:
                 raise ValueError(f"Managed Python {release.version} is unavailable offline")
             self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
         with project_mutex(self.root):
-            if existing := self._installed(release):
-                return existing
+            for candidate in candidates if offline else (release,):
+                if existing := self._installed(candidate):
+                    return existing
             if offline:
                 raise ValueError(f"Managed Python {release.version} is unavailable offline")
             with tempfile.TemporaryDirectory(dir=self.root, prefix=".install-") as temporary:
@@ -232,7 +253,8 @@ class ManagedPythons:
                 executable = source / release.executable
                 digest = _digest(executable)
                 try:
-                    runtime = _inspect(executable)
+                    # A freshly extracted runtime can take longer to start than PATH candidates.
+                    runtime = _inspect(executable, timeout=30)
                 except (OSError, ValueError, subprocess.SubprocessError) as error:
                     raise ValueError(f"Cannot start verified Python {release.version}: {error}") from error
                 if runtime.version != release.version or runtime.identity[4:] != [
@@ -247,9 +269,14 @@ class ManagedPythons:
                 source.rename(destination)
         return InstalledPython(release, destination / release.executable)
 
+    def _matching(self, version: str) -> tuple[PythonRelease, ...]:
+        return tuple(
+            release for release in self.available() if version in (release.version, release.series)
+        )
+
     def remove(self, version: str) -> None:
-        release = _host_release()
-        if release is None or version != release.version or not self._present():
+        release = next((release for release in self.available() if release.version == version), None)
+        if release is None or not self._present():
             raise ValueError(f"No managed Python installation at exact version {version!r}")
         with project_mutex(self.root):
             if self._installed(release, verify_executable=False) is None:
