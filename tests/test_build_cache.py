@@ -133,7 +133,7 @@ build_sdist(output)
     assert [item.cache for item in repaired.artifacts] == ["miss", "miss"]
     assert [item.sha256 for item in repaired.artifacts] == [wheel["sha256"], source_archive["sha256"]]
 
-    interrupted_cache = tmp_path / "interrupted-cache"
+    interrupted_cache = tmp_path / "retry"
     monkeypatch.setenv("EVOK_CACHE_DIR", str(interrupted_cache))
 
     def fail_receipt(path, _data):
