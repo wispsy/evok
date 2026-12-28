@@ -5,6 +5,8 @@
 - Install, list, upgrade, roll back, and remove user-wide tools with `ev tool`.
   Executable wrappers dispatch to isolated installations on Linux, macOS,
   and Windows.
+- Include hook configuration in cache identities for qualified Evok Build
+  declared builds. Receipts record the configuration keys.
 
 ## 0.17.0
 

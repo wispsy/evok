@@ -179,12 +179,28 @@ def test_declared_cache_checks_the_selected_pinned_backend(wheel_index, tmp_path
     )
     manifest.write_text(pinned)
 
-    cold = build_declared_cached(project, tmp_path / "cold", index_url=wheel_index.url)
+    settings = {"option": ["first", "second"], "another": "test-value"}
+    cold = build_declared_cached(
+        project, tmp_path / "cold", index_url=wheel_index.url, config_settings=settings,
+    )
     assert wheel_url in wheel_index.requests
-    warm = build_declared_cached(project, tmp_path / "warm", index_url=wheel_index.url)
-    independent = build_declared(project, tmp_path / "independent", index_url=wheel_index.url)
+    warm = build_declared_cached(
+        project, tmp_path / "warm", index_url=wheel_index.url,
+        config_settings=dict(reversed(tuple(settings.items()))),
+    )
+    independent = build_declared(
+        project, tmp_path / "independent", index_url=wheel_index.url, config_settings=settings,
+    )
+    changed_settings = build_declared_cached(
+        project, tmp_path / "settings", index_url=wheel_index.url,
+        config_settings=settings | {"option": ["second", "first"]},
+    )
     native = build_native_cached(project, tmp_path / "native")
     assert cold.backend_paths == warm.backend_paths == ()
+    assert cold.config_keys == warm.config_keys == independent.config_keys == ("another", "option")
+    assert "test-value" not in cold.to_json()
+    assert [item.cache for item in changed_settings.artifacts] == ["miss", "miss"]
+    assert [item.sha256 for item in changed_settings.artifacts] == [item.sha256 for item in cold.artifacts]
     for miss, hit, uncached, other in zip(
         cold.artifacts, warm.artifacts, independent.artifacts, native.artifacts, strict=True,
     ):

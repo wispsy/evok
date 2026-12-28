@@ -58,7 +58,7 @@ def _backend_fingerprint() -> tuple[tuple[str, str], ...]:
 
 def _identity(
     project: Project, plan: BuildPlan, backend: tuple,
-    requirements: tuple[tuple[str, str], ...],
+    requirements: tuple[tuple[str, str], ...], configuration: str,
 ) -> str:
     readme = project.config["project"].get("readme")
     if isinstance(readme, Mapping):
@@ -87,12 +87,14 @@ def _identity(
     }
     if requirements:
         inputs["build_requirements"] = requirements
+    if configuration:
+        inputs["configuration"] = configuration
     return hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
 
 
 def _stage(
     builder: Builder, plan: BuildPlan, key: str, cache: Path, stage: Path,
-    requirements: tuple[tuple[str, str], ...],
+    requirements: tuple[tuple[str, str], ...], configuration: str,
 ) -> DeclaredArtifact:
     index = cache / "receipt.json"
     stored = cache / plan.filename
@@ -123,7 +125,8 @@ def _stage(
         if (
             current.config != builder.project.config
             or _identity(
-                current, Builder(current).plan(plan.target), _backend_fingerprint(), requirements,
+                current, Builder(current).plan(plan.target), _backend_fingerprint(),
+                requirements, configuration,
             ) != key
         ):
             raise BuildError("Native build inputs changed before cache publication")
@@ -167,13 +170,14 @@ def build_declared_cached(
     requires = project.build_system.requires
     if (
         backend == "evok_build.backend"
-        and not config_settings
         and not project.config.get("tool", {}).get("evok")
     ):
         fingerprint = _backend_fingerprint()
         if _qualified_backend(fingerprint):
             if not requires and len(paths) == 1 and _matching_backend(paths[0], fingerprint):
-                return _build_cached(project, destination, backend_paths=paths)
+                return _build_cached(
+                    project, destination, backend_paths=paths, config_settings=config_settings,
+                )
             if (
                 requires == ("evok-build==0.2.2",)
                 and not paths
@@ -187,6 +191,7 @@ def build_declared_cached(
                     wheel.download(PyPISimpleClient(plan.index_url))
                     return _build_cached(
                         project, destination, backend_paths=(), requirements=identities,
+                        config_settings=config_settings,
                     )
     return build_declared(
         directory, destination, index_url=index_url, config_settings=config_settings,
@@ -201,13 +206,18 @@ def build_native_cached(directory: Path | str, destination: Path | str) -> Build
 def _build_cached(
     project: Project, destination: Path | str, *, backend_paths: tuple[Path, ...] | None = None,
     requirements: tuple[tuple[str, str], ...] = (),
+    config_settings: dict | None = None,
 ) -> BuildReceipt:
     builder = Builder(project)
     plans = (builder.plan("wheel"), builder.plan("sdist"))
     backend = _backend_fingerprint()
     if backend_paths is not None and not _qualified_backend(backend):
         raise BuildError("Declared backend changed while preparing cached artifacts")
-    keys = tuple(_identity(project, plan, backend, requirements) for plan in plans)
+    # The qualified hooks ignore these settings. Preserve the invocation identity
+    # without exposing setting values in a receipt or cache record.
+    config_keys = tuple(sorted(config_settings or {}))
+    configuration = json.dumps(config_settings, sort_keys=True) if config_settings else ""
+    keys = tuple(_identity(project, plan, backend, requirements, configuration) for plan in plans)
     manifest = _digest(project.root / "pyproject.toml")
     cache = default_cache_dir() / "builds"
     cache.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -217,14 +227,14 @@ def _build_cached(
     with tempfile.TemporaryDirectory(prefix="evok-native-build-") as temporary:
         stage = Path(temporary)
         artifacts = tuple(
-            _stage(builder, plan, key, cache / key, stage, requirements)
+            _stage(builder, plan, key, cache / key, stage, requirements, configuration)
             for plan, key in zip(plans, keys, strict=True)
         )
         current = Project.load(project.root)
         refreshed = Builder(current)
         current_backend = _backend_fingerprint()
         if current.config != project.config or keys != tuple(
-            _identity(current, refreshed.plan(target), current_backend, requirements)
+            _identity(current, refreshed.plan(target), current_backend, requirements, configuration)
             for target in ("wheel", "sdist")
         ):
             raise BuildError("Native build inputs changed while preparing artifacts")
@@ -267,7 +277,7 @@ def _build_cached(
         sys.version.split()[0],
         sys.implementation.name,
         sysconfig.get_platform(),
-        (),
+        config_keys,
         published,
         tuple(path.relative_to(project.root).as_posix() for path in backend_paths)
         if backend_paths is not None else None,

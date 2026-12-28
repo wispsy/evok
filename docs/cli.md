@@ -289,10 +289,12 @@ with `requires = ["evok-build==0.2.2"]` and no `backend-path`. For a pinned
 backend, Evok resolves the requirement on the selected index and verifies
 the published wheel digest before using the cache, including on a warm build.
 
-Both forms use the equivalent native build path without Evok source settings
-or hook configuration. The cache keys cover the selected project files,
-backend files, pinned wheel identity when applicable, interpreter, platform,
-compression library, and target. Other projects run their declared hooks
+Both forms use the equivalent native build path for projects without Evok
+source settings. The qualified hooks ignore config settings. The cache keys
+still distinguish setting values and the order of repeated values. They also
+cover the selected project files, backend files, pinned wheel identity when
+applicable, interpreter, platform, compression library, and target. Other
+projects run their declared hooks
 with the cache disabled. A receipt reports each artifact's hit, miss, or
 disabled state.
 
