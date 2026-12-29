@@ -19,7 +19,21 @@ def test_isolated_cache_replays_verified_artifacts(tmp_path, wheel_index, monkey
     hooks.mkdir(parents=True)
     (hooks / "__init__.py").touch()
     (hooks / "buildapi.py").write_text(
-        "from evok_build.backend import build_sdist, build_wheel, prepare_metadata_for_build_wheel\n",
+        """\
+from pathlib import Path
+from evok_build import backend
+
+build_sdist = backend.build_sdist
+
+def prepare_metadata_for_build_wheel(metadata_directory, config_settings=None):
+    name = backend.prepare_metadata_for_build_wheel(metadata_directory, config_settings)
+    metadata = Path(metadata_directory, name, 'METADATA')
+    metadata.write_bytes(metadata.read_bytes().replace(b'\\n', b'\\r\\n'))
+    return name
+
+def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
+    return backend.build_wheel(wheel_directory, config_settings)
+""",
         encoding="utf-8",
     )
     shutil.copytree(
