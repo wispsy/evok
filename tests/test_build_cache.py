@@ -125,6 +125,17 @@ build_sdist(output)
     assert all(item["bootstrap_requirements"] == [] for item in report["artifacts"])
     assert "src/example/__init__.py" in dict(report["artifacts"][1]["source_files"])
 
+    # Source policy still applies when a vendored backend has no build wheels.
+    manifest = project / "pyproject.toml"
+    original = manifest.read_text(encoding="utf-8")
+    manifest.write_text(
+        original + '\n[tool.evok.sources]\npackaging = {index = "missing"}\n', encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="Unknown index 'missing' for packaging"):
+        build("bad-policy")
+    assert not (tmp_path / "bad-policy").exists()
+    manifest.write_text(original, encoding="utf-8")
+
     wheel, source_archive = report["artifacts"]
     stored_wheel = cache / "builds" / wheel["input_sha256"] / wheel["filename"]
     stored_wheel.write_bytes(b"corrupt")
