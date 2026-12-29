@@ -202,7 +202,7 @@ Wispsy Core v1, and the independently qualified Peaches test runner.
 The required CI retains the full Ruff policy and pytest with pytest-cov.
 The paired candidates matched 119 test identities and outcomes, five
 runner controls, and exact line sets in 32 files at Evok `f90aa5a`.
-Broader Ruff parity and declared-backend cache reuse remain compatibility
+Broader Ruff parity and additional declared-backend cache reuse remain compatibility
 work.
 
 ## Evok 0.8 runtime and interpreter management
