@@ -264,12 +264,9 @@ def build_declared_cached(
         fingerprint = _backend_fingerprint()
         if _qualified_backend(fingerprint):
             vendored = len(paths) == 1 and _matching_backend(paths[0], fingerprint)
-            if vendored or not paths:
-                bootstrap = (
-                    _verified_bootstrap(project, requires, index_url, vendored=vendored)
-                    if requires else None
-                )
-                if bootstrap is not None or (vendored and not requires):
+            if vendored or (not paths and requires):
+                bootstrap = _verified_bootstrap(project, requires, index_url, vendored=vendored)
+                if bootstrap is not None:
                     return _build_cached(
                         project, destination, backend_paths=paths, bootstrap=bootstrap,
                         config_settings=config_settings,
