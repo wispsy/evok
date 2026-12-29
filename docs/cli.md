@@ -322,6 +322,9 @@ The isolated Hatchling profile uses `hatchling==1.27.0`, `packaging==26.4`,
 `pathspec==0.12.1`, `pluggy==1.7.0`, and `trove-classifiers==2025.5.9.12`.
 It qualifies source trees without VCS or ignore-file settings and requires
 an output directory outside the project, for example `--dist ../dist`.
+`setuptools.build_meta` builds use the ordinary isolated path. The independent
+setuptools 80.9.0 fixture produced different source archive bytes on repeat
+builds with a fixed `SOURCE_DATE_EPOCH`.
 
 When a build requirement
 has a workspace source, Evok builds its wheel before installing it into the
