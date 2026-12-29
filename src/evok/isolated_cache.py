@@ -1,0 +1,258 @@
+"""Cache artifacts from qualified isolated PEP 517 backends."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import stat
+import sys
+import sysconfig
+import tarfile
+import tempfile
+import zlib
+from collections.abc import Mapping
+from dataclasses import replace
+from pathlib import Path
+
+from evok.build_cache import _build_cache_root, _digest
+from evok.declared_build import (
+    BuildError,
+    BuildReceipt,
+    DeclaredArtifact,
+    _build,
+    _publish_artifacts,
+    _sdist_metadata,
+    _WorkspaceBuilds,
+)
+from evok.filesystem import is_redirect, open_regular
+from evok.index import WheelFile
+from evok.install import InstallInputs, _resolve_install
+from evok.metadata import PyPISimpleClient
+from evok.project import Project
+from evok.project_files import project_mutex, replace_project_file
+from evok.resolver import ResolutionError, canonical_name
+from evok.targets import ResolutionTarget, TargetContext
+from evok.workspace import Workspace
+
+_TARGETS = {"wheel": ".whl", "sdist": ".tar.gz"}
+_EXCLUDED_ROOT = frozenset({".git", ".evok", ".venv", "dist"})
+# ZIP timestamps cannot represent years beyond 2107.
+_MAX_ARCHIVE_EPOCH = 4_354_819_199
+_FLIT_WHEEL = (
+    "flit_core-3.12.0-py3-none-any.whl",
+    "e7a0304069ea895172e3c7bb703292e992c5d1555dd1233ab7b5621b5b69e62c",
+)
+
+
+def _key(value) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+def _walk_error(error: OSError) -> None:
+    raise error
+
+
+def _custom_environment() -> bool:
+    return any(name.startswith("FLIT_") for name in os.environ)
+
+
+def _inventory(root: Path) -> str | None:
+    records = []
+    for base, directories, files in os.walk(root, onerror=_walk_error):
+        directory = Path(base)
+        ignored = _EXCLUDED_ROOT if directory == root else frozenset()
+        directories[:] = sorted(set(directories) - ignored)
+        if is_redirect(directory):
+            return None
+        records.append((directory.relative_to(root).as_posix(), stat.S_IMODE(directory.stat().st_mode)))
+        for name in sorted(set(files) - ignored):
+            path = directory / name
+            with os.fdopen(open_regular(path), "rb") as stream:
+                mode = os.fstat(stream.fileno()).st_mode
+                if not stat.S_ISREG(mode):
+                    return None
+                records.append((
+                    path.relative_to(root).as_posix(), stat.S_IMODE(mode),
+                    hashlib.file_digest(stream, "sha256").hexdigest(),
+                ))
+    return _key(records)
+
+
+def _static_metadata(project: Project) -> bool:
+    metadata = project.config.get("project", {})
+    if not project.name or not project.version or "description" not in metadata or project.metadata.dynamic:
+        return False
+    paths = list(metadata.get("license-files", ()))
+    for field in ("readme", "license"):
+        declaration = metadata.get(field)
+        if isinstance(declaration, Mapping):
+            declaration = declaration.get("file")
+        elif field == "license":
+            declaration = None
+        if declaration is not None:
+            paths.append(declaration)
+    return all(
+        isinstance(path, str) and re.fullmatch(r"[A-Za-z0-9_.-]+", path)
+        and path not in _EXCLUDED_ROOT | {".", ".."} and (project.root / path).is_file()
+        for path in paths
+    )
+
+
+def _input_key(project: Project, source: str, epoch: str, wheels: tuple[WheelFile, ...], settings: dict | None) -> str:
+    return _key({
+        "schema": "isolated-build-1", "source": source, "backend": project.build_system.backend,
+        "wheels": [(wheel.filename, wheel.sha256) for wheel in wheels],
+        "python": [sys.version, sys.implementation.name, sysconfig.get_platform(), zlib.ZLIB_RUNTIME_VERSION],
+        "source_date_epoch": epoch, "config_settings": settings or {},
+    })
+
+
+def _read_artifacts(
+    cache: Path, key: str, stage: Path, requirements: tuple[tuple[str, str], ...],
+) -> tuple[DeclaredArtifact, ...] | None:
+    receipt = cache / "receipt.json"
+    if is_redirect(receipt):
+        return None
+    try:
+        record = json.loads(receipt.read_bytes())
+        if record["input_sha256"] != key:
+            return None
+        artifacts = []
+        for target, suffix in _TARGETS.items():
+            item = record["artifacts"][target]
+            filename, digest, prepared = item
+            if (
+                Path(filename).name != filename or "\\" in filename or not filename.endswith(suffix)
+                or not isinstance(prepared, bool)
+            ):
+                return None
+            cached = cache / filename
+            if is_redirect(cached) or not cached.is_file():
+                return None
+            path = Path(shutil.copyfile(cached, stage / filename))
+            if _digest(path) != digest:
+                return None
+            files = None
+            if target == "sdist":
+                inventory = {}
+                _sdist_metadata(path, source_files=inventory)
+                files = tuple(sorted(inventory.items()))
+            artifacts.append(DeclaredArtifact(
+                target, path, digest, requirements, prepared, _key((key, target)), "hit",
+                bootstrap_requirements=requirements, source_files=files,
+            ))
+        return tuple(artifacts)
+    except (OSError, KeyError, ValueError, TypeError, tarfile.TarError):
+        return None
+
+
+def _store_artifacts(cache: Path, key: str, artifacts: tuple[DeclaredArtifact, ...]) -> None:
+    with tempfile.TemporaryDirectory(prefix=".write-", dir=cache) as temporary:
+        for artifact in artifacts:
+            path = Path(shutil.copyfile(artifact.path, Path(temporary) / artifact.path.name))
+            path.replace(cache / path.name)
+    receipt = cache / "receipt.json"
+    if is_redirect(receipt):
+        receipt.unlink()
+    replace_project_file(receipt, json.dumps({
+        "input_sha256": key,
+        "artifacts": {
+            artifact.target: (artifact.path.name, artifact.sha256, artifact.metadata_prepared)
+            for artifact in artifacts
+        },
+    }).encode())
+
+
+def _run_isolated(
+    project: Project, state: Path, snapshot: str, index_url: str, wheels: tuple[WheelFile, ...],
+    settings: dict | None, key: str,
+) -> tuple[DeclaredArtifact, ...]:
+    source = state / "src"
+    shutil.copytree(
+        project.root, source, symlinks=True,
+        ignore=lambda directory, names: _EXCLUDED_ROOT if Path(directory) == project.root else (),
+    )
+    staged = Project.load(source)
+    if staged.config != project.config or _inventory(source) != snapshot:
+        raise BuildError("Isolated build inputs changed while staging source")
+    workspace = _WorkspaceBuilds(staged, state / "workspace", index_url)
+    chain = (canonical_name(project.name),)
+    artifacts, identities = zip(*(
+        _build(
+            staged, state / target, index_url, (), target, settings, workspace, chain,
+            verified_wheels=wheels,
+        )[:2]
+        for target in _TARGETS
+    ), strict=True)
+    if identities[0] != identities[1]:
+        raise BuildError("Wheel and source distribution declare different identities")
+    if _inventory(source) != snapshot:
+        raise BuildError("Qualified backend changed its staged source")
+    return tuple(
+        replace(artifact, input_sha256=_key((key, artifact.target)), cache="miss")
+        for artifact in artifacts
+    )
+
+
+def build_isolated_cached(
+    project: Project, destination: Path | str, index_url: str, config_settings: dict | None,
+) -> BuildReceipt | None:
+    """Reuse outputs from the pinned Flit backend for a static standalone project."""
+    epoch = os.environ.get("SOURCE_DATE_EPOCH", "")
+    destination = Path(destination).resolve()
+    settings = project.config.get("tool", {})
+    if (
+        project.build_system.requires not in (("flit-core==3.12.0",), ("flit_core==3.12.0",))
+        or not re.fullmatch(r"[0-9]{1,10}", epoch) or int(epoch) > _MAX_ARCHIVE_EPOCH
+        or {"flit", "evok"} & settings.keys() or _custom_environment()
+        or not _static_metadata(project) or Workspace.discover(project.root) is not None
+        or (destination.is_relative_to(project.root) and destination != project.root / "dist")
+    ):
+        return None
+    try:
+        snapshot = _inventory(project.root)
+    except OSError:
+        return None
+    if snapshot is None:
+        return None
+    if Project.load(project.root) != project:
+        raise BuildError("Isolated build inputs changed before cache lookup")
+    inputs = InstallInputs(project, project.build_system.requires)
+    context = TargetContext(ResolutionTarget.current())
+    try:
+        plan = _resolve_install(inputs, index_url, context, wheels_only=True)
+    except ResolutionError:
+        return None
+    requirements = tuple((wheel.filename, wheel.sha256) for wheel in plan.wheels)
+    if requirements != (_FLIT_WHEEL,):
+        return None
+    client = PyPISimpleClient(plan.index_url)
+    for wheel in plan.wheels:
+        wheel.download(client)
+    key = _input_key(project, snapshot, epoch, plan.wheels, config_settings)
+    manifest = _digest(project.root / "pyproject.toml")
+    cache = _build_cache_root() / key
+    cache.mkdir(exist_ok=True, mode=0o700)
+    if is_redirect(cache):
+        raise BuildError("Isolated build cache entries must be real directories")
+    with tempfile.TemporaryDirectory(prefix="evok-cached-") as temporary, project_mutex(cache):
+        state = Path(temporary).resolve()
+        artifacts = _read_artifacts(cache, key, state, requirements)
+        if artifacts is None:
+            artifacts = _run_isolated(project, state, snapshot, plan.index_url, plan.wheels, config_settings, key)
+        if (
+            _inventory(project.root) != snapshot or os.environ.get("SOURCE_DATE_EPOCH") != epoch
+            or _custom_environment()
+            or _input_key(project, snapshot, epoch, plan.wheels, config_settings) != key
+        ):
+            raise BuildError("Isolated build inputs changed before publishing cached artifacts")
+        if artifacts[0].cache == "miss":
+            _store_artifacts(cache, key, artifacts)
+        published = _publish_artifacts(artifacts, destination)
+    return BuildReceipt(
+        project.build_system.backend, manifest, sys.version.split()[0], sys.implementation.name,
+        sysconfig.get_platform(), tuple(sorted(config_settings or {})), published, (),
+    )

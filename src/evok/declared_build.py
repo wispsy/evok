@@ -353,13 +353,15 @@ def _build(
     workspace_builds: _WorkspaceBuilds,
     chain: tuple[str, ...],
     editable_lock: EditableBuildLock | None = None,
+    *,
+    verified_wheels: tuple[WheelFile, ...] | None = None,
 ):
     state.mkdir(parents=True)
     bootstrap = project.build_system.requires
     environment, wheels = _environment(
         project, state, index_url, bootstrap, workspace_builds, chain,
-        editable_lock.bootstrap if editable_lock is not None else None,
-        locked=editable_lock is not None,
+        editable_lock.bootstrap if editable_lock is not None else verified_wheels,
+        locked=editable_lock is not None or verified_wheels is not None,
     )
     bootstrap_wheels = wheels
     has_requirements, additions = _hook(
@@ -377,6 +379,8 @@ def _build(
         ):
             raise BuildError("Backend build requirements must be a list of strings")
         if additions:
+            if verified_wheels is not None:
+                raise BuildError("Qualified backend requested unexpected build dependencies")
             environment, wheels = _environment(
                 project, state, index_url, (*bootstrap, *additions), workspace_builds, chain,
                 editable_lock.build if editable_lock is not None else wheels,
@@ -507,17 +511,7 @@ def build_declared(
             raise BuildError("Wheel and source distribution declare different identities")
         if hashlib.sha256((project.root / "pyproject.toml").read_bytes()).hexdigest() != configuration:
             raise BuildError("Project manifest changed while building declared artifacts")
-        destination.mkdir(parents=True, exist_ok=True)
-        for artifact in artifacts:
-            existing = destination / artifact.path.name
-            if existing.is_symlink() or existing.is_dir():
-                raise BuildError(f"Cannot replace existing build destination {existing.name}")
-        with tempfile.TemporaryDirectory(prefix=".evok-build-", dir=destination) as landing:
-            copies = [Path(shutil.copy2(artifact.path, landing)) for artifact in artifacts]
-            published = tuple(
-                replace(artifact, path=copy.replace(destination / copy.name))
-                for artifact, copy in zip(artifacts, copies, strict=True)
-            )
+        published = _publish_artifacts(artifacts, destination)
     return BuildReceipt(
         backend,
         configuration,
@@ -528,6 +522,22 @@ def build_declared(
         published,
         tuple(path.relative_to(project.root).as_posix() for path in backend_path),
     )
+
+
+def _publish_artifacts(
+    artifacts: tuple[DeclaredArtifact, ...], destination: Path,
+) -> tuple[DeclaredArtifact, ...]:
+    destination.mkdir(parents=True, exist_ok=True)
+    for artifact in artifacts:
+        existing = destination / artifact.path.name
+        if existing.is_symlink() or existing.is_dir():
+            raise BuildError(f"Cannot replace existing build destination {existing.name}")
+    with tempfile.TemporaryDirectory(prefix=".evok-build-", dir=destination) as landing:
+        copies = [Path(shutil.copy2(artifact.path, landing)) for artifact in artifacts]
+        return tuple(
+            replace(artifact, path=copy.replace(destination / copy.name))
+            for artifact, copy in zip(artifacts, copies, strict=True)
+        )
 
 
 def build_locked_editable(
