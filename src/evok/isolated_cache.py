@@ -28,7 +28,7 @@ from evok.declared_build import (
     _sdist_metadata,
     _WorkspaceBuilds,
 )
-from evok.filesystem import is_redirect, open_regular
+from evok.filesystem import is_redirect, open_regular, walk_paths
 from evok.index import WheelFile
 from evok.install import InstallInputs, _resolve_install
 from evok.metadata import PyPISimpleClient
@@ -127,8 +127,7 @@ def _qualified_wheels(project: Project, backend: str) -> frozenset[tuple[str, st
 
 def _inventory(root: Path) -> str | None:
     records = []
-    for base, directories, files in os.walk(root, onerror=_walk_error):
-        directory = Path(base)
+    for directory, directories, files in walk_paths(root, on_error=_walk_error):
         ignored = _EXCLUDED_ROOT if directory == root else frozenset()
         directories[:] = sorted(set(directories) - ignored)
         if is_redirect(directory):
@@ -136,12 +135,14 @@ def _inventory(root: Path) -> str | None:
         records.append((directory.relative_to(root).as_posix(), stat.S_IMODE(directory.stat().st_mode)))
         for name in sorted(set(files) - ignored):
             path = directory / name
+            if is_redirect(path):
+                return None
             with os.fdopen(open_regular(path), "rb") as stream:
-                mode = os.fstat(stream.fileno()).st_mode
-                if not stat.S_ISREG(mode):
+                info = os.fstat(stream.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                     return None
                 records.append((
-                    path.relative_to(root).as_posix(), stat.S_IMODE(mode),
+                    path.relative_to(root).as_posix(), stat.S_IMODE(info.st_mode),
                     hashlib.file_digest(stream, "sha256").hexdigest(),
                 ))
     return _key(records)

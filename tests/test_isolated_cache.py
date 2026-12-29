@@ -1,3 +1,4 @@
+import os
 import shutil
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -9,6 +10,29 @@ from evok_build import Builder
 from evok import isolated_cache
 from evok.build_cache import build_declared_cached
 from evok.declared_build import BuildError, build_declared
+
+
+@pytest.mark.parametrize("kind", ["directory", "file", "hardlink"])
+def test_isolated_inventory_refuses_source_links(tmp_path, kind):
+    root = tmp_path / "project"
+    root.mkdir()
+    target = tmp_path / "outside"
+    if kind == "directory":
+        target.mkdir()
+    else:
+        target.write_text("source", encoding="utf-8")
+    assert isolated_cache._inventory(root) is not None
+
+    link = root / "linked"
+    try:
+        if kind == "hardlink":
+            os.link(target, link)
+        else:
+            link.symlink_to(target, target_is_directory=kind == "directory")
+    except (OSError, NotImplementedError) as error:
+        pytest.skip(f"Cannot create {kind} link: {error}")
+
+    assert isolated_cache._inventory(root) is None
 
 
 def test_isolated_cache_replays_verified_artifacts(tmp_path, wheel_index, monkeypatch):
