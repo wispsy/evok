@@ -61,6 +61,18 @@ _UV_BUILD_WHEELS = frozenset({
     ),
 })
 _UV_FRONTEND_ENV = {"UV_CACHE_DIR", "UV_NO_CACHE", "UV_NO_CONFIG", "UV_PYTHON_DOWNLOADS"}
+_HATCHLING_REQUIREMENTS = (
+    "hatchling==1.27.0", "packaging==26.4", "pathspec==0.12.1", "pluggy==1.7.0",
+    "trove-classifiers==2025.5.9.12",
+)
+_HATCHLING_WHEELS = frozenset({
+    ("hatchling-1.27.0-py3-none-any.whl", "d3a2f3567c4f926ea39849cdf924c7e99e6686c9c8e288ae1037c8fa2a5d937b"),
+    ("packaging-26.4-py3-none-any.whl", "81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2"),
+    ("pathspec-0.12.1-py3-none-any.whl", "a0d503e138a4c123b27490a4f7beda6a01c6f288df0e4a8b79c7eb0dc7b4cc08"),
+    ("pluggy-1.7.0-py3-none-any.whl", "7dd7b0d8832ba3cb632c306926ded123429211b83641b35dc5c41ad2d34f9bec"),
+    ("trove_classifiers-2025.5.9.12-py3-none-any.whl", "e381c05537adac78881c8fa345fd0e9970159f4e4a04fcc42cfd3129cca640ce"),
+})
+_HATCHLING_SELECTION_FILES = {".git", ".hg", ".gitignore", ".hgignore", "hatch.toml"}
 
 
 def _key(value) -> str:
@@ -76,6 +88,8 @@ def _custom_environment(backend: str) -> bool:
         return True
     if backend == "flit_core.buildapi":
         return any(name.startswith("FLIT_") for name in os.environ)
+    if backend == "hatchling.build":
+        return any(name.startswith("HATCH_") for name in os.environ)
     return any(name.startswith("UV_") and name not in _UV_FRONTEND_ENV for name in os.environ)
 
 
@@ -97,6 +111,17 @@ def _qualified_wheels(project: Project, backend: str) -> frozenset[tuple[str, st
         )
     ):
         return _UV_BUILD_WHEELS
+    if (
+        backend == "hatchling.build" and "hatch" not in tool
+        and tuple(sorted(requires)) == _HATCHLING_REQUIREMENTS
+        and not any(
+            (directory / name).exists()
+            for directory in (project.root, *project.root.parents)
+            for name in _HATCHLING_SELECTION_FILES
+        )
+        and not any((project.root / name).exists() for name in _EXCLUDED_ROOT)
+    ):
+        return _HATCHLING_WHEELS
     return frozenset()
 
 
@@ -220,7 +245,11 @@ def _run_isolated(
         ignore=lambda directory, names: _EXCLUDED_ROOT if Path(directory) == project.root else (),
     )
     staged = Project.load(source)
-    if staged.config != project.config or _inventory(source) != snapshot:
+    if (
+        staged.config != project.config or _inventory(source) != snapshot
+        or _qualified_wheels(staged, project.build_system.backend)
+        != _qualified_wheels(project, project.build_system.backend)
+    ):
         raise BuildError("Isolated build inputs changed while staging source")
     workspace = _WorkspaceBuilds(staged, state / "workspace", index_url)
     chain = (canonical_name(project.name),)
@@ -256,6 +285,7 @@ def build_isolated_cached(
         or _custom_environment(backend)
         or not _static_metadata(project) or Workspace.discover(project.root) is not None
         or (destination.is_relative_to(project.root) and destination != project.root / "dist")
+        or (backend == "hatchling.build" and destination.is_relative_to(project.root))
         or (cache_directory.is_relative_to(project.root) and not any(
             cache_directory.is_relative_to(project.root / name) for name in _EXCLUDED_ROOT
         ))
@@ -276,7 +306,8 @@ def build_isolated_cached(
     except ResolutionError:
         return None
     requirements = tuple((wheel.filename, wheel.sha256) for wheel in plan.wheels)
-    if len(requirements) != 1 or requirements[0] not in qualified:
+    expected_count = len(qualified) if backend == "hatchling.build" else 1
+    if len(requirements) != expected_count or not set(requirements) <= qualified:
         return None
     client = PyPISimpleClient(plan.index_url)
     for wheel in plan.wheels:

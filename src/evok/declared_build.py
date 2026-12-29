@@ -417,6 +417,9 @@ def _build(
             content = path.read_bytes()
             plan_wheel_install(environment, path.name, content)
             raw_metadata = _wheel_metadata(content)
+            if prepared is not None and project.build_system.backend in {"flit_core.buildapi", "hatchling.build"}:
+                # These backends write prepared metadata in text mode and wheel metadata in memory.
+                prepared = prepared.replace(b"\r\n", b"\n")
             if prepared is not None and raw_metadata != prepared:
                 raise BuildError("Wheel METADATA differs from prepared metadata")
         else:
