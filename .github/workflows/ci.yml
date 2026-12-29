@@ -40,9 +40,6 @@ jobs:
       - name: Replay the workspace lock
         run: .evok/venv/bin/ev sync
 
-      - name: Run Ruff lint check
-        run: .evok/venv/bin/ruff check .
-
       - name: Run Pytest with Coverage
         run: .evok/venv/bin/python -m pytest --cov=evok --cov-report=term-missing
 
@@ -56,7 +53,7 @@ jobs:
           ref: 184bab5e2eafc4d8db0b5c9b6df1f2c393092810
           path: peaches-qualification
           persist-credentials: false
-      - name: Require Wispsy Core and native test parity
+      - name: Require Wispsy Core v2 and native test parity
         env:
           PYTHON_VERSION: ${{ matrix.python-version }}
         run: |
@@ -75,18 +72,24 @@ jobs:
             coverage+=(--line-coverage)
           fi
           uv pip install --python "$work/reference/bin/python" "$work/dist"/evok-*.whl "$work/backend"/evok_build-*.whl "${reference[@]}"
-          peaches_wheel=$("$work/native/bin/python" - ".github/locks/quality-python-$PYTHON_VERSION.lock" <<'PY'
+          "$work/native/bin/python" - ".github/locks/quality-python-$PYTHON_VERSION.lock" > "$work/quality-wheels.txt" <<'PY'
           import json
           import sys
           from pathlib import Path
 
           lock = json.loads(Path(sys.argv[1]).read_bytes())
-          wheel = next(item for item in lock["wheels"] if item["filename"].startswith("peaches-"))
-          print(f'peaches @ {wheel["url"]}#sha256={wheel["sha256"]}')
+          wheels = lock["wheels"]
+          if sum(wheel["filename"].startswith("peaches-") for wheel in wheels) != 1:
+              raise SystemExit("The quality lock must contain one Peaches wheel")
+          for wheel in wheels:
+              if not wheel["filename"].startswith("evok_build-"):
+                  print(f'{wheel["url"]}#sha256={wheel["sha256"]}')
           PY
-          )
-          uv pip install --python "$work/native/bin/python" "$work/dist"/evok-*.whl "$work/backend"/evok_build-*.whl "$peaches_wheel"
-          "$work/native/bin/python" -I -m peaches lint --profile wispsy-core-v1 src packages/evok-build/src tests
+          mapfile -t quality_wheels < "$work/quality-wheels.txt"
+          uv pip install --python "$work/native/bin/python" "$work/dist"/evok-*.whl "$work/backend"/evok_build-*.whl "${quality_wheels[@]}"
+          "$work/native/bin/python" -I -m peaches lint --isolated --profile wispsy-core-v2 \
+            --target-version 3.11 src packages/evok-build/src tests \
+            pyproject.toml packages/evok-build/pyproject.toml
           "$work/reference/bin/python" "$RUNNER_TEMP/peaches-qualification/scripts/qualify_evok.py" "$work/source" \
             --pytest-python "$work/reference/bin/python" --native-python "$work/native/bin/python" "${coverage[@]}"
 

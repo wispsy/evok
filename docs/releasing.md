@@ -23,6 +23,23 @@ console and GUI launchers, environment repair, and lock replay. On Linux and
 macOS the installed artifact suite runs all tests. Windows runs the portable
 installation and CLI tests selected by `scripts/qualify.py`.
 
+## Run and roll back the lint gate
+
+The Linux source checks use the released Peaches wheel from the quality
+lock. Run the same Core v2 gate from the repository root:
+
+```sh
+peaches lint --isolated --profile wispsy-core-v2 --target-version 3.11 \
+  src packages/evok-build/src tests pyproject.toml packages/evok-build/pyproject.toml
+```
+
+Run the independent broad audit with the manual **Ruff audit** workflow or
+with `uvx --from ruff==0.17.6 ruff check --config pyproject.toml --no-cache .`.
+The audit includes files and rule families outside the gate roster.
+
+To restore the previous gate, revert the Core v2 adoption commit as a unit.
+That restores the prior Peaches quality locks, Core v1 check, and Ruff step.
+
 To build and check both distributions locally with Python 3.11, run:
 
 ```sh
