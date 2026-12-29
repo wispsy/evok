@@ -22,15 +22,18 @@ from evok.declared_build import (
     BuildError,
     BuildReceipt,
     DeclaredArtifact,
+    WorkspaceBuildRequirement,
     _build_inputs,
     _load_backend,
     _sdist_metadata,
+    _WorkspaceBuildWheel,
     build_declared,
 )
 from evok.filesystem import is_redirect
-from evok.index import LocalWheelFile, WheelFile
+from evok.index import LocalWheelFile, WheelCandidate, WheelFile
 from evok.install import InstallInputs, _resolve_install
 from evok.metadata import PyPISimpleClient
+from evok.pep440 import BitPackedVersion
 from evok.project import Project
 from evok.project_files import project_mutex, replace_project_file
 from evok.resolver import ResolutionError, canonical_name
@@ -71,6 +74,7 @@ def _backend_fingerprint() -> tuple[tuple[str, str], ...]:
 def _identity(
     project: Project, plan: BuildPlan, backend: tuple,
     requirements: tuple[tuple[str, str], ...], configuration: str,
+    workspace_input: str = "",
 ) -> str:
     readme = project.config["project"].get("readme")
     if isinstance(readme, Mapping):
@@ -101,12 +105,15 @@ def _identity(
         inputs["build_requirements"] = requirements
     if configuration:
         inputs["configuration"] = configuration
+    if workspace_input:
+        inputs["workspace_input"] = workspace_input
     return hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
 
 
 def _stage(
     builder: Builder, plan: BuildPlan, key: str, cache: Path, stage: Path,
     requirements: tuple[tuple[str, str], ...], configuration: str,
+    workspace_input: str = "",
 ) -> DeclaredArtifact:
     index = cache / "receipt.json"
     stored = cache / plan.filename
@@ -138,7 +145,7 @@ def _stage(
             current.config != builder.project.config
             or _identity(
                 current, Builder(current).plan(plan.target), _backend_fingerprint(),
-                requirements, configuration,
+                requirements, configuration, workspace_input,
             ) != key
         ):
             raise BuildError("Native build inputs changed before cache publication")
@@ -170,14 +177,33 @@ def _matching_backend(path: Path, fingerprint: tuple[tuple[str, str], ...]) -> b
     return tuple((file.name, _digest(file)) for file in files) == fingerprint
 
 
-def _bootstrap_inputs(project: Project) -> InstallInputs:
-    inputs = _build_inputs(project, project.build_system.requires, Workspace.discover(project.root))
-    # The cache probe cannot build workspace sources, even if an unqualified
-    # wheel's metadata introduces one as a transitive requirement.
-    return replace(
-        inputs, unclaimed_members=inputs.unclaimed_members | inputs.workspace_build_sources,
-        workspace_build_sources=frozenset(),
-    )
+def _workspace_backend_plan(member: Project) -> tuple[Builder, BuildPlan, str] | None:
+    project, backend, paths = _load_backend(member.root)
+    fingerprint = _backend_fingerprint()
+    if (
+        project != member or project.version != "0.2.2" or backend != "evok_build.backend"
+        or project.build_system.requires or len(paths) != 1 or not _qualified_backend(fingerprint)
+        or not _matching_backend(paths[0], fingerprint)
+    ):
+        return None
+    builder = Builder(project)
+    plan = builder.plan("wheel")
+    return builder, plan, _identity(project, plan, fingerprint, (), "")
+
+
+@dataclass(frozen=True)
+class _WorkspaceBootstrap:
+    wheel: _WorkspaceBuildWheel
+    input_sha256: str
+
+    def verify(self, workspace: Workspace | None) -> None:
+        source = self.wheel.source
+        member = workspace.projects.get(source.name) if workspace else None
+        if member is not None and member.root == workspace.root / source.path:
+            planned = _workspace_backend_plan(member)
+            if planned is not None and planned[2] == self.input_sha256:
+                return
+        raise BuildError("Workspace bootstrap inputs changed while preparing cached artifacts")
 
 
 @dataclass(frozen=True)
@@ -185,13 +211,15 @@ class _VerifiedBootstrap:
     inputs: InstallInputs
     wheels: tuple[WheelFile, ...]
     index_url: str
+    workspace: _WorkspaceBootstrap | None
 
     @property
     def identities(self) -> tuple[tuple[str, str], ...]:
         return tuple(sorted((wheel.filename, wheel.sha256) for wheel in self.wheels))
 
     def verify_sources(self, project: Project) -> None:
-        current = _bootstrap_inputs(project)
+        workspace = Workspace.discover(project.root)
+        current = _build_inputs(project, project.build_system.requires, workspace)
         if current != self.inputs or tuple(current.indexes) != tuple(self.inputs.indexes):
             raise BuildError("Declared backend changed while preparing cached artifacts")
         root = current.source_root or project.root
@@ -203,10 +231,46 @@ class _VerifiedBootstrap:
                 if selected.path != wheel.path:
                     raise BuildError("Local bootstrap wheel path changed while preparing cached artifacts")
                 wheel.download(PyPISimpleClient(self.index_url))
+        if self.workspace is not None:
+            self.workspace.verify(workspace)
+
+
+def _build_cache_root() -> Path:
+    cache = default_cache_dir() / "builds"
+    cache.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if cache.is_symlink():
+        raise BuildError("Native build cache must be a real directory")
+    return cache
+
+
+def _workspace_bootstrap(
+    workspace: Workspace, context: TargetContext, stage: Path,
+) -> _WorkspaceBootstrap | None:
+    member = workspace.projects["evok-build"]
+    planned = _workspace_backend_plan(member)
+    if planned is None or (
+        member.metadata.requires_python and not context.allows_python(member.metadata.requires_python)
+    ):
+        return None
+    builder, plan, key = planned
+    manifest = _digest(member.root / "pyproject.toml")
+    artifact = _stage(builder, plan, key, _build_cache_root() / key, stage, (), "")
+    if (plan.filename, artifact.sha256) != _QUALIFIED_BACKEND_WHEEL:
+        return None
+    source = WorkspaceBuildRequirement(
+        "evok-build", member.root.relative_to(workspace.root).as_posix(), manifest,
+        plan.filename, artifact.sha256, (), (),
+    )
+    return _WorkspaceBootstrap(
+        _WorkspaceBuildWheel(
+            plan.filename, artifact.path.as_uri(), artifact.sha256, artifact_path=artifact.path, source=source,
+        ),
+        key,
+    )
 
 
 def _verified_bootstrap(
-    project: Project, requires: tuple[str, ...], index_url: str, *, vendored: bool,
+    project: Project, requires: tuple[str, ...], index_url: str, stage: Path, *, vendored: bool,
 ) -> _VerifiedBootstrap | None:
     pins = set()
     for declaration in requires:
@@ -226,21 +290,44 @@ def _verified_bootstrap(
     if pins or len(expected) != len(requires):
         return None
 
-    inputs = _bootstrap_inputs(project)
+    workspace = Workspace.discover(project.root)
+    inputs = _build_inputs(project, requires, workspace)
     if inputs.directory_sources:
         return None
     context = TargetContext(ResolutionTarget.current())
+    workspace_bootstrap = None
+    if workspace is not None and not vendored and "evok-build" in inputs.workspace_build_sources:
+        workspace_bootstrap = _workspace_bootstrap(workspace, context, stage)
+        if workspace_bootstrap is None:
+            return None
+
+    # Only the verified workspace wheel can participate in the cache probe.
+    local_names = frozenset({"evok-build"}) if workspace_bootstrap else frozenset()
+    selection = replace(
+        inputs, workspace_build_sources=local_names,
+        unclaimed_members=inputs.unclaimed_members | (inputs.workspace_build_sources - local_names),
+    )
+    client = PyPISimpleClient(index_url)
+    candidate = (
+        WheelCandidate(
+            "evok-build", BitPackedVersion("0.2.2"), wheel=workspace_bootstrap.wheel,
+            _client=client, _context=context, use_archive=True,
+        )
+        if workspace_bootstrap is not None else None
+    )
     try:
-        plan = _resolve_install(inputs, index_url, context, wheels_only=True)
+        plan = _resolve_install(
+            selection, index_url, context, wheels_only=True,
+            build_candidate=(lambda name: candidate) if candidate is not None else None,
+        )
     except ResolutionError:
         return None
-    bootstrap = _VerifiedBootstrap(inputs, plan.wheels, plan.index_url)
+    bootstrap = _VerifiedBootstrap(inputs, plan.wheels, plan.index_url, workspace_bootstrap)
     if (
         set(bootstrap.identities) != expected or len(plan.wheels) != len(expected)
-        or any(type(wheel) not in (WheelFile, LocalWheelFile) for wheel in plan.wheels)
+        or any(type(wheel) not in (WheelFile, LocalWheelFile, _WorkspaceBuildWheel) for wheel in plan.wheels)
     ):
         return None
-    client = PyPISimpleClient(plan.index_url)
     for wheel in plan.wheels:
         wheel.download(PyPISimpleClient(wheel.index_url) if wheel.index_url else client)
     return bootstrap
@@ -265,12 +352,15 @@ def build_declared_cached(
         if _qualified_backend(fingerprint):
             vendored = len(paths) == 1 and _matching_backend(paths[0], fingerprint)
             if vendored or (not paths and requires):
-                bootstrap = _verified_bootstrap(project, requires, index_url, vendored=vendored)
-                if bootstrap is not None:
-                    return _build_cached(
-                        project, destination, backend_paths=paths, bootstrap=bootstrap,
-                        config_settings=config_settings,
+                with tempfile.TemporaryDirectory(prefix="evok-bootstrap-") as temporary:
+                    bootstrap = _verified_bootstrap(
+                        project, requires, index_url, Path(temporary), vendored=vendored,
                     )
+                    if bootstrap is not None:
+                        return _build_cached(
+                            project, destination, backend_paths=paths, bootstrap=bootstrap,
+                            config_settings=config_settings,
+                        )
     return build_declared(
         directory, destination, index_url=index_url, config_settings=config_settings,
     )
@@ -296,24 +386,25 @@ def _build_cached(
     config_keys = tuple(sorted(config_settings or {}))
     configuration = json.dumps(config_settings, sort_keys=True) if config_settings else ""
     requirements = bootstrap.identities if bootstrap else ()
-    keys = tuple(_identity(project, plan, backend, requirements, configuration) for plan in plans)
+    workspace = bootstrap.workspace if bootstrap else None
+    workspace_input = json.dumps((workspace.wheel.source.path, workspace.input_sha256)) if workspace else ""
+    keys = tuple(
+        _identity(project, plan, backend, requirements, configuration, workspace_input) for plan in plans
+    )
     manifest = _digest(project.root / "pyproject.toml")
-    cache = default_cache_dir() / "builds"
-    cache.mkdir(parents=True, exist_ok=True, mode=0o700)
-    if cache.is_symlink():
-        raise BuildError("Native build cache must be a real directory")
+    cache = _build_cache_root()
     destination = Path(destination).resolve()
     with tempfile.TemporaryDirectory(prefix="evok-native-build-") as temporary:
         stage = Path(temporary)
         artifacts = tuple(
-            _stage(builder, plan, key, cache / key, stage, requirements, configuration)
+            _stage(builder, plan, key, cache / key, stage, requirements, configuration, workspace_input)
             for plan, key in zip(plans, keys, strict=True)
         )
         current = Project.load(project.root)
         refreshed = Builder(current)
         current_backend = _backend_fingerprint()
         if current.config != project.config or keys != tuple(
-            _identity(current, refreshed.plan(target), current_backend, requirements, configuration)
+            _identity(current, refreshed.plan(target), current_backend, requirements, configuration, workspace_input)
             for target in ("wheel", "sdist")
         ):
             raise BuildError("Native build inputs changed while preparing artifacts")
@@ -328,12 +419,15 @@ def _build_cached(
                 bootstrap.verify_sources(current)
             files = {}
             _sdist_metadata(artifacts[1].path, source_files=files)
+            provenance = (workspace.wheel.source,) if workspace else ()
             artifacts = (
                 replace(
                     artifacts[0], requirements=requirements, bootstrap_requirements=requirements,
+                    workspace_requirements=provenance,
                 ),
                 replace(
                     artifacts[1], requirements=requirements, bootstrap_requirements=requirements,
+                    workspace_requirements=provenance,
                     source_files=tuple(sorted(files.items())),
                 ),
             )

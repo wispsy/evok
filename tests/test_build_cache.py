@@ -393,3 +393,52 @@ def test_declared_cache_rechecks_local_bootstrap_wheels(tmp_path, wheel_index, m
     unqualified = build("unqualified")
     assert [artifact.cache for artifact in unqualified.artifacts] == ["disabled", "disabled"]
     assert all(artifact.requirements == (dependency,) for artifact in unqualified.artifacts)
+
+
+def test_declared_cache_uses_verified_workspace_backend(tmp_path, wheel_index, monkeypatch):
+    monkeypatch.setenv("EVOK_CACHE_DIR", str(tmp_path / "cache"))
+    project = tmp_path / "app"
+    package = project / "src/example"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("value = 1\n", encoding="utf-8")
+    (project / "pyproject.toml").write_text(
+        '[project]\nname="example"\nversion="1.0"\n'
+        '[build-system]\nrequires=["evok-build==0.2.2"]\nbuild-backend="evok_build.backend"\n',
+        encoding="utf-8",
+    )
+    backend = tmp_path / "backend"
+    shutil.copytree(
+        Path(evok_build.__file__).parent, backend / "src/evok_build",
+        ignore=shutil.ignore_patterns("__pycache__"),
+    )
+    backend_manifest = backend / "pyproject.toml"
+    backend_manifest.write_text(
+        '[project]\nname="evok-build"\nversion="0.2.2"\n'
+        '[build-system]\nrequires=[]\nbuild-backend="evok_build.backend"\nbackend-path=["src"]\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.evok.workspace]\npackage=false\nmembers=["app", "backend"]\n'
+        '[tool.evok.sources]\nevok-build={workspace=true}\n', encoding="utf-8",
+    )
+    builder = Builder(backend)
+    wheel = builder.execute(builder.plan("wheel"), tmp_path / "wheels")
+    dependency = wheel.path.name, wheel.sha256
+    monkeypatch.setattr(build_cache, "_QUALIFIED_BACKEND_WHEEL", dependency)
+
+    def build(name):
+        return build_declared_cached(project, tmp_path / name, index_url=wheel_index.url)
+
+    cold = build("cold")
+    warm = build("warm")
+    isolated = build_declared(project, tmp_path / "isolated", index_url=wheel_index.url)
+    assert not wheel_index.requests
+    for miss, hit, built in zip(cold.artifacts, warm.artifacts, isolated.artifacts, strict=True):
+        assert (miss.cache, hit.cache, built.cache) == ("miss", "hit", "disabled")
+        assert miss.sha256 == hit.sha256 == built.sha256
+        assert hit.input_sha256 == miss.input_sha256
+        assert hit.requirements == hit.bootstrap_requirements == (dependency,)
+        assert miss.workspace_requirements == hit.workspace_requirements == built.workspace_requirements
+        provenance, = hit.workspace_requirements
+        assert provenance.path == "backend"
+        assert provenance.pyproject_sha256 == hashlib.sha256(backend_manifest.read_bytes()).hexdigest()
