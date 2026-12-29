@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.18.0
+## 0.18.1
 
 - Expose reusable PEP 440 and PEP 508 primitives. Validate marker syntax
   without interpreter state and support arbitrary version equality.
