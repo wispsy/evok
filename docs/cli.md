@@ -290,7 +290,9 @@ backend, Evok resolves the requirement on the selected index and verifies
 the published wheel digest before using the cache, including on a warm build.
 Either backend form accepts the qualified `packaging==26.4` bootstrap wheel.
 Evok follows the same index routing as an isolated build, including named
-indexes configured for the project or inherited from a workspace. A build
+indexes configured for the project or inherited from a workspace. A source
+with a local wheel path and `sha256` can also supply a qualified bootstrap
+wheel. Evok rechecks the selected local wheel before publishing artifacts. A build
 that selects a workspace project or another source that needs building uses
 the isolated hooks. Evok verifies the complete set
 of bootstrap wheel digests and includes it in each artifact's cache identity

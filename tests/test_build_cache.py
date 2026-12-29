@@ -125,6 +125,17 @@ build_sdist(output)
     assert all(item["bootstrap_requirements"] == [] for item in report["artifacts"])
     assert "src/example/__init__.py" in dict(report["artifacts"][1]["source_files"])
 
+    # Source policy still applies when a vendored backend has no build wheels.
+    manifest = project / "pyproject.toml"
+    original = manifest.read_text(encoding="utf-8")
+    manifest.write_text(
+        original + '\n[tool.evok.sources]\npackaging = {index = "missing"}\n', encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="Unknown index 'missing' for packaging"):
+        build("bad-policy")
+    assert not (tmp_path / "bad-policy").exists()
+    manifest.write_text(original, encoding="utf-8")
+
     wheel, source_archive = report["artifacts"]
     stored_wheel = cache / "builds" / wheel["input_sha256"] / wheel["filename"]
     stored_wheel.write_bytes(b"corrupt")
@@ -321,3 +332,64 @@ def test_declared_cache_verifies_the_entire_bootstrap_set(tmp_path, wheel_index,
     other_wheel = build_declared_cached(project, tmp_path / "other-wheel", index_url=index_url)
     assert [item.cache for item in other_wheel.artifacts] == ["disabled", "disabled"]
     assert all(item.requirements == (dependency,) for item in other_wheel.artifacts)
+
+
+def test_declared_cache_rechecks_local_bootstrap_wheels(tmp_path, wheel_index, monkeypatch):
+    package = tmp_path / "project/src/example"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("value = 1\n", encoding="utf-8")
+    project = tmp_path / "project"
+    backend = project / "vendor/evok_build"
+    shutil.copytree(Path(evok_build.__file__).parent, backend, ignore=shutil.ignore_patterns("__pycache__"))
+    (project / "pyproject.toml").write_text(
+        '[project]\nname="example"\nversion="1.0"\n'
+        '[build-system]\nrequires=["packaging==26.4"]\nbuild-backend="evok_build.backend"\n'
+        'backend-path=["vendor"]\n[tool.evok-build]\nsource-include=["vendor/**"]\n',
+        encoding="utf-8",
+    )
+    url = wheel_index.add("packaging", "26.4")
+    record, = wheel_index.files["packaging"]
+    dependency = record["filename"], record["hashes"]["sha256"]
+    monkeypatch.setattr(build_cache, "_QUALIFIED_BOOTSTRAP_WHEEL", dependency)
+    wheel = tmp_path / dependency[0]
+    content = wheel_index.responses[url]
+    wheel.write_bytes(content)
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.evok.workspace]\npackage=false\nmembers=["project"]\n'
+        f'[tool.evok.sources]\npackaging={{path="{wheel.name}",sha256="{dependency[1]}"}}\n',
+        encoding="utf-8",
+    )
+
+    def build(name):
+        return build_declared_cached(project, tmp_path / name, index_url=wheel_index.url)
+
+    cold = build("cold")
+    warm = build("warm")
+    ordinary = build_declared(project, tmp_path / "ordinary", index_url=wheel_index.url)
+    assert not wheel_index.requests
+    for miss, hit, built in zip(cold.artifacts, warm.artifacts, ordinary.artifacts, strict=True):
+        assert (miss.cache, hit.cache, built.cache) == ("miss", "hit", "disabled")
+        assert hit.requirements == hit.bootstrap_requirements == built.requirements == (dependency,)
+        assert hit.sha256 == miss.sha256 == built.sha256
+    shutil.rmtree(backend / "__pycache__", ignore_errors=True)
+
+    stage = build_cache._stage
+
+    def tamper_after_hit(*args, **kwargs):
+        artifact = stage(*args, **kwargs)
+        assert artifact.cache == "hit"
+        wheel.write_bytes(b"wrong wheel bytes")
+        return artifact
+
+    with monkeypatch.context() as changed:
+        changed.setattr(build_cache, "_stage", tamper_after_hit)
+        with pytest.raises(ValueError, match="SHA256 mismatch for local wheel"):
+            build("changed")
+    assert not (tmp_path / "changed").exists()
+    wheel.write_bytes(content)
+    assert [artifact.cache for artifact in build("recovered").artifacts] == ["hit", "hit"]
+
+    monkeypatch.setattr(build_cache, "_QUALIFIED_BOOTSTRAP_WHEEL", (wheel.name, "0" * 64))
+    unqualified = build("unqualified")
+    assert [artifact.cache for artifact in unqualified.artifacts] == ["disabled", "disabled"]
+    assert all(artifact.requirements == (dependency,) for artifact in unqualified.artifacts)
