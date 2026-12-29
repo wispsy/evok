@@ -28,7 +28,7 @@ from evok.declared_build import (
     build_declared,
 )
 from evok.filesystem import is_redirect
-from evok.index import WheelFile
+from evok.index import LocalWheelFile, WheelFile
 from evok.install import InstallInputs, _resolve_install
 from evok.metadata import PyPISimpleClient
 from evok.project import Project
@@ -36,6 +36,7 @@ from evok.project_files import project_mutex, replace_project_file
 from evok.resolver import ResolutionError, canonical_name
 from evok.targets import ResolutionTarget, TargetContext
 from evok.wheel_install import plan_wheel_install
+from evok.wheel_tags import WheelName
 from evok.workspace import Workspace
 
 # Source inventory of the independently qualified Evok Build 0.2.2 backend.
@@ -183,6 +184,7 @@ def _bootstrap_inputs(project: Project) -> InstallInputs:
 class _VerifiedBootstrap:
     inputs: InstallInputs
     wheels: tuple[WheelFile, ...]
+    index_url: str
 
     @property
     def identities(self) -> tuple[tuple[str, str], ...]:
@@ -192,6 +194,15 @@ class _VerifiedBootstrap:
         current = _bootstrap_inputs(project)
         if current != self.inputs or tuple(current.indexes) != tuple(self.inputs.indexes):
             raise BuildError("Declared backend changed while preparing cached artifacts")
+        root = current.source_root or project.root
+        for wheel in self.wheels:
+            if isinstance(wheel, LocalWheelFile):
+                parsed = WheelName.parse(wheel.filename)
+                assert parsed is not None
+                selected = LocalWheelFile.select(wheel.source, root, canonical_name(parsed.distribution))
+                if selected.path != wheel.path:
+                    raise BuildError("Local bootstrap wheel path changed while preparing cached artifacts")
+                wheel.download(PyPISimpleClient(self.index_url))
 
 
 def _verified_bootstrap(
@@ -216,15 +227,18 @@ def _verified_bootstrap(
         return None
 
     inputs = _bootstrap_inputs(project)
-    if inputs.path_sources or inputs.directory_sources:
+    if inputs.directory_sources:
         return None
     context = TargetContext(ResolutionTarget.current())
     try:
         plan = _resolve_install(inputs, index_url, context, wheels_only=True)
     except ResolutionError:
         return None
-    bootstrap = _VerifiedBootstrap(inputs, plan.wheels)
-    if set(bootstrap.identities) != expected or len(plan.wheels) != len(expected):
+    bootstrap = _VerifiedBootstrap(inputs, plan.wheels, plan.index_url)
+    if (
+        set(bootstrap.identities) != expected or len(plan.wheels) != len(expected)
+        or any(type(wheel) not in (WheelFile, LocalWheelFile) for wheel in plan.wheels)
+    ):
         return None
     client = PyPISimpleClient(plan.index_url)
     for wheel in plan.wheels:
