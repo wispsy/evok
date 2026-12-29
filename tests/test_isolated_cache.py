@@ -121,7 +121,16 @@ def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
     assert [item.cache for item in invalidated.artifacts] == ["miss", "miss"]
     assert invalidated.artifacts[0].sha256 != cold.artifacts[0].sha256
 
+    with monkeypatch.context() as changed:
+        changed.setattr(isolated_cache, "_FLIT_WHEEL", (wheel.path.name, "0" * 64))
+        fallback = build("unqualified-wheel")
+        assert [item.cache for item in fallback.artifacts] == ["disabled", "disabled"]
+        assert [item.sha256 for item in fallback.artifacts] == [item.sha256 for item in invalidated.artifacts]
+        assert all(item.input_sha256 is None and item.requirements == (dependency,) for item in fallback.artifacts)
+    assert [item.cache for item in build("qualified-again").artifacts] == ["hit", "hit"]
+
     monkeypatch.setenv("SOURCE_DATE_EPOCH", "1700000002")
+
     def interrupt(*args):
         raise OSError("interrupted receipt publication")
 
