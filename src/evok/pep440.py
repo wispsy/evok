@@ -36,7 +36,7 @@ _VERSION_PATTERN = re.compile(
     (?:\+(?P<local>[a-z0-9]+(?:[-._][a-z0-9]+)*))?   # local version
     $
     """,
-    re.VERBOSE | re.IGNORECASE,
+    re.VERBOSE | re.IGNORECASE | re.ASCII,
 )
 
 
@@ -162,6 +162,23 @@ class BitPackedVersion:
     def packed(self) -> int | None:
         return self._packed
 
+    @property
+    def normalized(self) -> str:
+        """Return the PEP 440 spelling while preserving the release components."""
+        version = f"{self.epoch}!" if self.epoch else ""
+        version += ".".join(map(str, self.release))
+        if self._pre is not None:
+            stage, number = self._pre
+            tag = {STAGE_ALPHA: "a", STAGE_BETA: "b", STAGE_RC: "rc"}[stage]
+            version += f"{tag}{number}"
+        if self._post is not None:
+            version += f".post{self._post}"
+        if self._dev is not None:
+            version += f".dev{self._dev}"
+        if self.local is not None:
+            version += f"+{self.local}"
+        return version
+
     def _release_key(self) -> tuple[int, tuple[int, ...]]:
         end = len(self.release)
         while end > 1 and self.release[end - 1] == 0:
@@ -235,16 +252,14 @@ class VersionSpecifier:
 
     def __init__(self, clause: str) -> None:
         clause = clause.strip()
-        match = re.match(r"^([=><~^!]{1,2})\s*(.*)$", clause)
-        if match:
-            self.op = match.group(1)
-            self.target_str = match.group(2).strip()
-        else:
-            self.op = "=="
-            self.target_str = clause
-
-        if self.op not in {"==", "!=", "<", "<=", ">", ">=", "~="}:
+        match = re.fullmatch(r"(===|~=|==|!=|<=|>=|<|>)[ \t]*(.*)", clause)
+        if match is None:
             raise ValueError(f"Invalid version specifier: {clause!r}")
+        self.op, self.target_str = match.groups()
+        if self.op == "===":
+            if re.search(r"[\s;)]", self.target_str):
+                raise ValueError(f"Invalid arbitrary version specifier: {clause!r}")
+            return
         self.is_wildcard = self.target_str.endswith(".*")
         if self.is_wildcard:
             prefix = self.target_str[:-2]
@@ -263,6 +278,8 @@ class VersionSpecifier:
                 raise ValueError(f"Compatible release specifier needs two components: {clause!r}")
 
     def contains(self, v: BitPackedVersion | str) -> bool:
+        if self.op == "===":
+            return str(v).lower() == self.target_str.lower()
         ver = v if isinstance(v, BitPackedVersion) else BitPackedVersion(v)
 
         if self.is_wildcard:
@@ -328,7 +345,10 @@ class SpecifierSet:
                     self.clauses.append(VersionSpecifier(part))
 
     def contains(self, v: BitPackedVersion | str, prereleases: bool = False) -> bool:
-        ver = v if isinstance(v, BitPackedVersion) else BitPackedVersion(v)
+        try:
+            ver = v if isinstance(v, BitPackedVersion) else BitPackedVersion(v)
+        except ValueError:
+            return bool(self.clauses) and all(c.op == "===" and c.contains(v) for c in self.clauses)
         if not prereleases and ver.is_prerelease:
             # Only match prerelease if explicitly requested in a clause
             has_prerelease_spec = any(

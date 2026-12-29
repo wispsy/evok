@@ -2,26 +2,14 @@
 
 from __future__ import annotations
 
-import re
 from collections import deque
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Protocol, TypeAlias
 
 from evok.markers import marker_applies
-from evok.pep440 import BitPackedVersion, SpecifierSet
-
-
-def canonical_name(name: str) -> str:
-    return re.sub(r"[-_.]+", "-", name).lower()
-
-
-def dependency_name(declaration: str) -> str | None:
-    """Extract a normalized name from a declaration, including extras and references."""
-    pattern = r"\s*([a-zA-Z0-9](?:[a-zA-Z0-9_.-]*[a-zA-Z0-9])?)(?=\s|$|[\[(@;<>!=~])"
-    match = re.match(pattern, declaration)
-    return canonical_name(match[1]) if match else None
-
+from evok.pep440 import BitPackedVersion, SpecifierSet  # noqa: F401
+from evok.requirements import Requirement, canonical_name, dependency_name, split_marker  # noqa: F401
 
 MarkerCheck: TypeAlias = Callable[[str, str], bool]
 
@@ -30,79 +18,6 @@ def _current_marker(marker: str, extra: str = "") -> bool:
     from evok.markers import marker_environment
 
     return marker_applies(marker, marker_environment() | {"extra": extra})
-
-
-def split_marker(requirement: str) -> tuple[str, str | None]:
-    """Separate an environment marker without splitting semicolons inside a URL."""
-    if direct := re.match(r"[^;]*?@\s*\S+", requirement):
-        tail = requirement[direct.end() :].strip()
-        if tail.startswith(";"):
-            return requirement[: direct.end()].strip(), tail[1:].strip()
-        return requirement.strip(), None
-    value, separator, marker = requirement.partition(";")
-    return value.strip(), marker.strip() if separator else None
-
-
-@dataclass(frozen=True)
-class Requirement:
-    """Dependency requirement (e.g. 'requests>=2.28.0,<3.0.0; python_version>=\"3.10\"')."""
-
-    name: str
-    specifier: SpecifierSet = field(default_factory=SpecifierSet)
-    marker: str | None = None
-    raw: str = ""
-    extras: frozenset[str] = frozenset()
-    url: str | None = None
-
-    @classmethod
-    def parse(cls, req_str: str) -> Requirement:
-        req_clean, marker = split_marker(req_str)
-
-        match = re.fullmatch(r"([a-zA-Z0-9](?:[a-zA-Z0-9_.-]*[a-zA-Z0-9])?)\s*(.*)", req_clean)
-        if not match:
-            raise ValueError(f"Invalid requirement string: {req_str!r}")
-
-        name = canonical_name(match.group(1))
-        spec_str = match.group(2).strip()
-        extras = frozenset()
-        if spec_str.startswith("["):
-            text, end, spec_str = spec_str[1:].partition("]")
-            names = [name.strip() for name in text.split(",")] if text.strip() else []
-            if not end or any(
-                not re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9_.-]*[a-zA-Z0-9])?", name)
-                for name in names
-            ):
-                raise ValueError(f"Invalid requirement extras: {req_str!r}")
-            extras = frozenset(map(canonical_name, names))
-            spec_str = spec_str.strip()
-        if spec_str.startswith("@"):
-            url = spec_str[1:].strip()
-            if not url or any(char.isspace() for char in url):
-                raise ValueError(f"Invalid direct reference: {req_str!r}")
-            return cls(name, marker=marker, raw=req_str, extras=extras, url=url)
-        if spec_str.startswith("(") and spec_str.endswith(")"):
-            spec_str = spec_str[1:-1].strip()
-        if spec_str and any(
-            not re.match(r"(?:~=|==|!=|<=|>=|<|>)\s*[^<>=!~]", clause.strip())
-            for clause in spec_str.rstrip(",").split(",")
-        ):
-            raise ValueError(f"Unsupported requirement specifier: {req_str!r}")
-        specifier = SpecifierSet(spec_str) if spec_str else SpecifierSet()
-
-        return cls(name=name, specifier=specifier, marker=marker, raw=req_str, extras=extras)
-
-    @classmethod
-    def for_current_environment(
-        cls, requirement: str, *, applies: Callable[[str], bool] = marker_applies
-    ) -> Requirement | None:
-        """Parse an active requirement, ignoring the syntax of inactive dependencies."""
-        _, marker = split_marker(requirement)
-        if marker is not None and not applies(marker):
-            return None
-        return cls.parse(requirement)
-
-    def __str__(self) -> str:
-        return self.raw or f"{self.name}{self.specifier.raw}"
 
 
 @dataclass

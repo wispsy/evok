@@ -12,6 +12,20 @@ def test_requirement_parsing() -> None:
     assert not req.specifier.contains("1.0.0")
 
 
+def test_shared_requirement_parsing_is_independent_of_marker_evaluation() -> None:
+    requirement = Requirement.parse("Name.Mixed[Fast_CPU]===vendor-build; extras == 'fast-cpu'")
+    assert requirement.name == "name-mixed"
+    assert requirement.extras == frozenset({"fast-cpu"})
+    assert requirement.specifier.contains("Vendor-Build")
+    assert requirement.marker == "extras == 'fast-cpu'"
+
+
+@pytest.mark.parametrize("expression", ["name;", "name; unknown == 'x'", "name 1.0", "name>=1,,"])
+def test_shared_requirement_rejects_invalid_syntax(expression) -> None:
+    with pytest.raises(ValueError):
+        Requirement.parse(expression)
+
+
 def test_resolver_simple_resolution() -> None:
     provider = InMemoryProvider(
         {
