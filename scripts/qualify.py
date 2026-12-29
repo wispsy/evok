@@ -212,12 +212,11 @@ def qualify_isolated_cache(python: Path) -> None:
                 assert previous is None or identities == previous
                 previous = identities
             print(f"Pinned {backend} cold and warm artifacts match uv", flush=True)
-        report = outside / "fallback.json"
-        for backend, pins, configuration in (
-            ("setuptools.build_meta", ["setuptools==80.9.0"], ""),
-            ("flit_core.buildapi", ["flit-core==3.12.0"], '[tool.flit.module]\nname="cache_fixture"\n'),
+        for name, backend, pins, configuration in (
+            ("setuptools", "setuptools.build_meta", ["setuptools==80.9.0"], ""),
+            ("flit-custom", "flit_core.buildapi", ["flit-core==3.12.0"], '[tool.flit.module]\nname="cache_fixture"\n'),
         ):
-            project = outside / backend
+            project = outside / name
             shutil.copytree(outside / "flit", project)
             manifest = project / "pyproject.toml"
             manifest.write_text(
@@ -226,16 +225,22 @@ def qualify_isolated_cache(python: Path) -> None:
                 f'requires={json.dumps(pins)}\nbuild-backend="{backend}"\n{configuration}',
                 encoding="utf-8",
             )
-            subprocess.run([
-                str(python), "-I", "-m", "evok", "build", "--backend", "declared", "--cache",
-                "--dist", str(outside / "fallback"), "--receipt", str(report),
-            ], cwd=project, env=env | {"EVOK_CACHE_DIR": str(outside / "fallback-cache")},
-                check=True, timeout=180)
-            receipt = json.loads(report.read_bytes())
-            assert receipt["backend"] == backend and receipt["cache"] == "disabled"
-            assert {item["target"] for item in receipt["artifacts"]} == {"wheel", "sdist"}
-            assert all(item["cache"] == "disabled" for item in receipt["artifacts"])
-            print(f"{backend} uses the ordinary isolated build for the fallback fixture", flush=True)
+            cache = outside / f"{name}-cache"
+            for attempt in range(2):
+                output = outside / f"{name}-{attempt}"
+                report = output.with_suffix(".json")
+                subprocess.run([
+                    str(python), "-I", "-m", "evok", "build", "--backend", "declared", "--cache",
+                    "--dist", str(output), "--receipt", str(report),
+                ], cwd=project, env=env | {"EVOK_CACHE_DIR": str(cache)}, check=True, timeout=180)
+                receipt = json.loads(report.read_bytes())
+                assert receipt["backend"] == backend and receipt["cache"] == "disabled"
+                assert {item["target"] for item in receipt["artifacts"]} == {"wheel", "sdist"}
+                for item in receipt["artifacts"]:
+                    assert item["cache"] == "disabled" and item["input_sha256"] is None, item
+                    assert hashlib.sha256((output / item["filename"]).read_bytes()).hexdigest() == item["sha256"]
+                assert not (cache / "builds").exists()
+            print(f"{backend} uses the ordinary isolated build on both fallback runs", flush=True)
 
 
 def main():

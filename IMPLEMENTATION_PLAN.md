@@ -191,7 +191,7 @@ from their checked-in backend through PEP 517 `backend-path`.
 | Managed CPython | Bounded release inventory | [PY-02](https://github.com/wispsy/evok/issues/130) pins CPython 3.11.18 for glibc Linux x64, macOS arm64, and Windows x64. `scripts/qualify_managed_python.py` exercises install, offline reuse, runtime selection, environment replay, and removal. |
 | Managed CPython discovery | Refreshable multi-version inventory | [PY-03](https://github.com/wispsy/evok/issues/192) adds CPython 3.11–3.14 bundles, upstream refresh by release tag, and online discovery of missing versions. |
 | Isolated declared backends | Qualified for wheel and sdist building, workspace build dependencies, and locked editables with index build wheels | `tests/test_declared_build.py` verifies editable bootstrap and hook requirements, offline repair, live source changes, and failed replacement. At Pretty Notebook `5dc06a3`, ordinary install and sync locked both setuptools projects, detected changed build configuration, and preserved the working environment. Local and workspace build wheels for locked editables remain beyond this acceptance path. |
-| Build receipts and cache | Native and bounded declared reuse regression-tested | [PLAN-01](https://github.com/wispsy/evok/issues/89) qualifies native digest verification and invalidation. [PLAN-02](https://github.com/wispsy/evok/issues/138) covers the qualified in-tree Evok Build backend or its pinned 0.2.2 wheel, optionally with the verified Packaging 26.4 wheel. The isolated-build source policy selects index or hash-pinned local wheels and can build the pinned Evok Build wheel from a qualified workspace member. Independent uv builds verify the cold and warm artifact bytes. Receipts identify the selected build wheels and workspace provenance. |
+| Build receipts and cache | Qualified for native and bounded declared reuse | [PLAN-01](https://github.com/wispsy/evok/issues/89) qualifies native digest verification and invalidation. [PLAN-02](https://github.com/wispsy/evok/issues/138) qualifies the [documented declared profiles](docs/cli.md): Evok Build 0.2.2 with a verified source or wheel, plus static standalone builds with pinned Flit, uv-build, and Hatchling. Independent uv builds match cold and warm wheel and source archive bytes. Regression checks cover input changes, concurrent callers, interrupted writes, corruption, and ordinary isolated builds for ineligible inputs. Receipts identify the selected wheels and any workspace provenance. |
 | Reproducible backend | Required | Evok requires Evok Build 0.1.1 or newer. The artifact CI uses the independently built workspace backend, and the release workflow uses the published dependency. |
 
 ### Consumer adoption and broader compatibility
@@ -202,8 +202,8 @@ Wispsy Core v1, and the independently qualified Peaches test runner.
 The required CI retains the full Ruff policy and pytest with pytest-cov.
 The paired candidates matched 119 test identities and outcomes, five
 runner controls, and exact line sets in 32 files at Evok `f90aa5a`.
-Broader Ruff parity and additional declared-backend cache reuse remain compatibility
-work.
+Broader Ruff parity and qualification of additional declared-backend profiles
+remain compatibility work.
 
 ## Evok 0.8 runtime and interpreter management
 
