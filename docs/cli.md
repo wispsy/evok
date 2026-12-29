@@ -310,12 +310,21 @@ projects run their declared hooks
 with the cache disabled. A receipt reports each artifact's hit, miss, or
 disabled state.
 
-Evok also qualifies isolated `flit_core.buildapi` builds pinned to
-`flit-core==3.12.0` for standalone projects with static metadata and a fixed
-`SOURCE_DATE_EPOCH`. The cached build runs the real hooks against a verified
-source snapshot. Evok verifies the selected backend wheel and rechecks the
-source before publishing cached artifacts. Custom Flit configuration or
-environment settings use the ordinary isolated build.
+Evok also qualifies isolated `flit-core==3.12.0` and `uv-build==0.13.9` builds
+for standalone projects with static metadata, a `src` layout, and a fixed
+`SOURCE_DATE_EPOCH`.
+The `uv-build` pin covers glibc Linux x64, macOS arm64, and Windows x64 wheels.
+Evok runs the hooks against a verified source snapshot and rechecks the source
+before publishing cached artifacts. Custom backend settings use the ordinary
+isolated build.
+
+The isolated Hatchling profile uses `hatchling==1.27.0`, `packaging==26.4`,
+`pathspec==0.12.1`, `pluggy==1.7.0`, and `trove-classifiers==2025.5.9.12`.
+It qualifies source trees without VCS or ignore-file settings and requires
+an output directory outside the project, for example `--dist ../dist`.
+`setuptools.build_meta` builds use the ordinary isolated path. The independent
+setuptools 80.9.0 fixture produced different source archive bytes on repeat
+builds with a fixed `SOURCE_DATE_EPOCH`.
 
 When a build requirement
 has a workspace source, Evok builds its wheel before installing it into the

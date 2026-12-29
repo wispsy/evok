@@ -1,4 +1,5 @@
 import shutil
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import evok_build
@@ -18,7 +19,21 @@ def test_isolated_cache_replays_verified_artifacts(tmp_path, wheel_index, monkey
     hooks.mkdir(parents=True)
     (hooks / "__init__.py").touch()
     (hooks / "buildapi.py").write_text(
-        "from evok_build.backend import build_sdist, build_wheel, prepare_metadata_for_build_wheel\n",
+        """\
+from pathlib import Path
+from evok_build import backend
+
+build_sdist = backend.build_sdist
+
+def prepare_metadata_for_build_wheel(metadata_directory, config_settings=None):
+    name = backend.prepare_metadata_for_build_wheel(metadata_directory, config_settings)
+    metadata = Path(metadata_directory, name, 'METADATA')
+    metadata.write_bytes(metadata.read_bytes().replace(b'\\n', b'\\r\\n'))
+    return name
+
+def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
+    return backend.build_wheel(wheel_directory, config_settings)
+""",
         encoding="utf-8",
     )
     shutil.copytree(
@@ -49,8 +64,8 @@ def test_isolated_cache_replays_verified_artifacts(tmp_path, wheel_index, monkey
     def build(name):
         return build_declared_cached(project, tmp_path / name, index_url=wheel_index.url)
 
-    cold = build("cold")
-    warm = build("warm")
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        cold, warm = sorted(executor.map(build, ("first", "second")), key=lambda report: report.artifacts[0].cache, reverse=True)
     ordinary = build_declared(project, tmp_path / "normal", index_url=wheel_index.url)
     assert url in wheel_index.requests
     for miss, hit, isolated in zip(cold.artifacts, warm.artifacts, ordinary.artifacts, strict=True):
@@ -83,6 +98,15 @@ def test_isolated_cache_replays_verified_artifacts(tmp_path, wheel_index, monkey
     assert invalidated.artifacts[0].sha256 != cold.artifacts[0].sha256
 
     monkeypatch.setenv("SOURCE_DATE_EPOCH", "1700000002")
-    assert [item.cache for item in build("epoch").artifacts] == ["miss", "miss"]
+    def interrupt(*args):
+        raise OSError("interrupted receipt publication")
+
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(isolated_cache, "replace_project_file", interrupt)
+        with pytest.raises(OSError, match="interrupted receipt publication"):
+            build("interrupted")
+    assert not (tmp_path / "interrupted").exists()
+    assert [item.cache for item in build("retry").artifacts] == ["miss", "miss"]
+    assert [item.cache for item in build("replay").artifacts] == ["hit", "hit"]
     monkeypatch.delenv("SOURCE_DATE_EPOCH")
     assert [item.cache for item in build("no-epoch").artifacts] == ["disabled", "disabled"]
