@@ -318,6 +318,11 @@ Evok runs the hooks against a verified source snapshot and rechecks the source
 before publishing cached artifacts. Custom backend settings use the ordinary
 isolated build.
 
+The isolated Hatchling profile uses `hatchling==1.27.0`, `packaging==26.4`,
+`pathspec==0.12.1`, `pluggy==1.7.0`, and `trove-classifiers==2025.5.9.12`.
+It qualifies source trees without VCS or ignore-file settings and requires
+an output directory outside the project, for example `--dist ../dist`.
+
 When a build requirement
 has a workspace source, Evok builds its wheel before installing it into the
 isolated environment. Bootstrap, hook-provided, and transitive requirements

@@ -169,9 +169,13 @@ def qualify_isolated_cache(python: Path) -> None:
     with tempfile.TemporaryDirectory(prefix="evok-ic-") as temporary:
         outside = Path(temporary)
         env["UV_CACHE_DIR"] = str(outside / "uv-cache")
-        for name, backend, pin in (
-            ("flit", "flit_core.buildapi", "flit-core==3.12.0"),
-            ("uv", "uv_build", "uv-build==0.13.9"),
+        for name, backend, pins in (
+            ("flit", "flit_core.buildapi", ["flit-core==3.12.0"]),
+            ("uv", "uv_build", ["uv-build==0.13.9"]),
+            ("hatch", "hatchling.build", [
+                "hatchling==1.27.0", "packaging==26.4", "pathspec==0.12.1", "pluggy==1.7.0",
+                "trove-classifiers==2025.5.9.12",
+            ]),
         ):
             project = outside / name
             module = project / "src/cache_fixture"
@@ -180,7 +184,7 @@ def qualify_isolated_cache(python: Path) -> None:
             (project / "pyproject.toml").write_text(
                 '[project]\nname="cache-fixture"\nversion="1.0"\n'
                 'description="An isolated cache fixture"\nrequires-python=">=3.11"\n[build-system]\n'
-                f'requires=["{pin}"]\nbuild-backend="{backend}"\n', encoding="utf-8",
+                f'requires={json.dumps(pins)}\nbuild-backend="{backend}"\n', encoding="utf-8",
             )
             reference = outside / f"{name}-ref"
             subprocess.run([
@@ -203,7 +207,7 @@ def qualify_isolated_cache(python: Path) -> None:
                     filename = item["filename"]
                     assert (output / filename).read_bytes() == (reference / filename).read_bytes(), filename
                     assert item["cache"] == status and item["input_sha256"], item
-                    assert len(item["requirements"]) == 1 and item["requirements"] == item["bootstrap_requirements"], item
+                    assert len(item["requirements"]) == len(pins) and item["requirements"] == item["bootstrap_requirements"], item
                     identities[filename] = item["input_sha256"], item["requirements"]
                 assert previous is None or identities == previous
                 previous = identities
