@@ -11,7 +11,7 @@ import sysconfig
 import tempfile
 import zlib
 from collections.abc import Mapping
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import evok_build
@@ -22,20 +22,22 @@ from evok.declared_build import (
     BuildError,
     BuildReceipt,
     DeclaredArtifact,
+    _build_inputs,
     _load_backend,
     _sdist_metadata,
     build_declared,
 )
 from evok.filesystem import is_redirect
-from evok.index import WheelFile
+from evok.index import LocalWheelFile, WheelFile
 from evok.install import InstallInputs, _resolve_install
 from evok.metadata import PyPISimpleClient
 from evok.project import Project
 from evok.project_files import project_mutex, replace_project_file
-from evok.resolver import canonical_name, dependency_name
+from evok.resolver import ResolutionError, canonical_name
 from evok.targets import ResolutionTarget, TargetContext
 from evok.wheel_install import plan_wheel_install
-from evok.workspace import Workspace, declared_indexes
+from evok.wheel_tags import WheelName
+from evok.workspace import Workspace
 
 # Source inventory of the independently qualified Evok Build 0.2.2 backend.
 _QUALIFIED_DECLARED_BACKEND = "986e9fb14ad130ea871b60012a0f484ba6d9d0319966369db2138aeda2a905db"
@@ -168,21 +170,44 @@ def _matching_backend(path: Path, fingerprint: tuple[tuple[str, str], ...]) -> b
     return tuple((file.name, _digest(file)) for file in files) == fingerprint
 
 
-def _uses_default_bootstrap_sources(project: Project) -> bool:
-    workspace = Workspace.discover(project.root)
-    if workspace is None:
-        return True
-    names = {dependency_name(requirement) for requirement in project.build_system.requires}
-    return (
-        not workspace.sources
-        and not declared_indexes(workspace.root_project)
-        and names.isdisjoint(workspace.projects)
+def _bootstrap_inputs(project: Project) -> InstallInputs:
+    inputs = _build_inputs(project, project.build_system.requires, Workspace.discover(project.root))
+    # The cache probe cannot build workspace sources, even if an unqualified
+    # wheel's metadata introduces one as a transitive requirement.
+    return replace(
+        inputs, unclaimed_members=inputs.unclaimed_members | inputs.workspace_build_sources,
+        workspace_build_sources=frozenset(),
     )
+
+
+@dataclass(frozen=True)
+class _VerifiedBootstrap:
+    inputs: InstallInputs
+    wheels: tuple[WheelFile, ...]
+    index_url: str
+
+    @property
+    def identities(self) -> tuple[tuple[str, str], ...]:
+        return tuple(sorted((wheel.filename, wheel.sha256) for wheel in self.wheels))
+
+    def verify_sources(self, project: Project) -> None:
+        current = _bootstrap_inputs(project)
+        if current != self.inputs or tuple(current.indexes) != tuple(self.inputs.indexes):
+            raise BuildError("Declared backend changed while preparing cached artifacts")
+        root = current.source_root or project.root
+        for wheel in self.wheels:
+            if isinstance(wheel, LocalWheelFile):
+                parsed = WheelName.parse(wheel.filename)
+                assert parsed is not None
+                selected = LocalWheelFile.select(wheel.source, root, canonical_name(parsed.distribution))
+                if selected.path != wheel.path:
+                    raise BuildError("Local bootstrap wheel path changed while preparing cached artifacts")
+                wheel.download(PyPISimpleClient(self.index_url))
 
 
 def _verified_bootstrap(
     project: Project, requires: tuple[str, ...], index_url: str, *, vendored: bool,
-) -> tuple[tuple[str, str], ...] | None:
+) -> _VerifiedBootstrap | None:
     pins = set()
     for declaration in requires:
         match = _EXACT_REQUIREMENT.fullmatch(declaration.strip())
@@ -198,20 +223,27 @@ def _verified_bootstrap(
             return None
         pins.remove(("evok-build", "0.2.2"))
         expected.add(_QUALIFIED_BACKEND_WHEEL)
-    if pins or len(expected) != len(requires) or not _uses_default_bootstrap_sources(project):
+    if pins or len(expected) != len(requires):
         return None
 
+    inputs = _bootstrap_inputs(project)
+    if inputs.directory_sources:
+        return None
     context = TargetContext(ResolutionTarget.current())
-    plan = _resolve_install(InstallInputs(project, requires), index_url, context)
-    identities = tuple(sorted((wheel.filename, wheel.sha256) for wheel in plan.wheels))
-    if set(identities) != expected or len(identities) != len(expected) or any(
-        type(wheel) is not WheelFile for wheel in plan.wheels
+    try:
+        plan = _resolve_install(inputs, index_url, context, wheels_only=True)
+    except ResolutionError:
+        return None
+    bootstrap = _VerifiedBootstrap(inputs, plan.wheels, plan.index_url)
+    if (
+        set(bootstrap.identities) != expected or len(plan.wheels) != len(expected)
+        or any(type(wheel) not in (WheelFile, LocalWheelFile) for wheel in plan.wheels)
     ):
         return None
     client = PyPISimpleClient(plan.index_url)
     for wheel in plan.wheels:
-        wheel.download(client)
-    return identities
+        wheel.download(PyPISimpleClient(wheel.index_url) if wheel.index_url else client)
+    return bootstrap
 
 
 def build_declared_cached(
@@ -224,21 +256,19 @@ def build_declared_cached(
     """Reuse native artifacts for a verified equivalent declared backend."""
     project, backend, paths = _load_backend(directory)
     requires = project.build_system.requires
+    settings = project.config.get("tool", {}).get("evok", {})
     if (
-        backend == "evok_build.backend"
-        and not project.config.get("tool", {}).get("evok")
+        backend == "evok_build.backend" and isinstance(settings, Mapping)
+        and settings.keys() <= {"sources", "indexes", "workspace"}
     ):
         fingerprint = _backend_fingerprint()
         if _qualified_backend(fingerprint):
             vendored = len(paths) == 1 and _matching_backend(paths[0], fingerprint)
-            if vendored or not paths:
-                if not requires:
-                    identities = () if vendored else None
-                else:
-                    identities = _verified_bootstrap(project, requires, index_url, vendored=vendored)
-                if identities is not None:
+            if vendored or (not paths and requires):
+                bootstrap = _verified_bootstrap(project, requires, index_url, vendored=vendored)
+                if bootstrap is not None:
                     return _build_cached(
-                        project, destination, backend_paths=paths, requirements=identities,
+                        project, destination, backend_paths=paths, bootstrap=bootstrap,
                         config_settings=config_settings,
                     )
     return build_declared(
@@ -253,7 +283,7 @@ def build_native_cached(directory: Path | str, destination: Path | str) -> Build
 
 def _build_cached(
     project: Project, destination: Path | str, *, backend_paths: tuple[Path, ...] | None = None,
-    requirements: tuple[tuple[str, str], ...] = (),
+    bootstrap: _VerifiedBootstrap | None = None,
     config_settings: dict | None = None,
 ) -> BuildReceipt:
     builder = Builder(project)
@@ -265,6 +295,7 @@ def _build_cached(
     # without exposing setting values in a receipt or cache record.
     config_keys = tuple(sorted(config_settings or {}))
     configuration = json.dumps(config_settings, sort_keys=True) if config_settings else ""
+    requirements = bootstrap.identities if bootstrap else ()
     keys = tuple(_identity(project, plan, backend, requirements, configuration) for plan in plans)
     manifest = _digest(project.root / "pyproject.toml")
     cache = default_cache_dir() / "builds"
@@ -291,9 +322,10 @@ def _build_cached(
             if (
                 current_paths != backend_paths
                 or any(not _matching_backend(path, current_backend) for path in backend_paths)
-                or (requirements and not _uses_default_bootstrap_sources(current))
             ):
                 raise BuildError("Declared backend changed while preparing cached artifacts")
+            if bootstrap is not None:
+                bootstrap.verify_sources(current)
             files = {}
             _sdist_metadata(artifacts[1].path, source_files=files)
             artifacts = (

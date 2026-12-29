@@ -323,6 +323,7 @@ class PyPIProvider:
         allow_new_wheels: bool = False,
         indexes: Mapping[str, str] | None = None,
         index_sources: Mapping[str, str] | None = None,
+        wheels_only: bool = False,
     ) -> None:
         self.client = PyPISimpleClient(index_url)
         self.context = context or TargetContext(ResolutionTarget.current())
@@ -330,6 +331,7 @@ class PyPIProvider:
         self._packages: dict[str, list[Candidate]] = {}
         self._direct: dict[tuple[str, str], Candidate] = {}
         self._allow_new_wheels = allow_new_wheels
+        self._wheels_only = wheels_only
         self._indexes = {name: PyPISimpleClient(url) for name, url in (indexes or {}).items()}
         self._index_sources = dict(index_sources or {})
         for package, source in self._index_sources.items():
@@ -385,6 +387,8 @@ class PyPIProvider:
         )
 
     def get_direct_candidate(self, name: str, reference: str) -> Candidate:
+        if self._wheels_only:
+            raise CandidateUnavailable(f"Expected an index wheel for {name}")
         key = (name, reference)
         if key not in self._direct:
             if reference.startswith("git+"):
@@ -499,7 +503,10 @@ class PyPIProvider:
             if not isinstance(filename, str) or not isinstance(location, str):
                 raise TypeError(f"Invalid file name or URL for {name}")
             wheel_name = WheelName.parse(filename)
-            if wheel_name is None and (source_version := sdist_version(filename, name)) is not None:
+            if (
+                wheel_name is None and not self._wheels_only
+                and (source_version := sdist_version(filename, name)) is not None
+            ):
                 source_digest = _sha256(entry.get("hashes"))
                 requires_python = entry.get("requires-python")
                 if source_digest is None or (
