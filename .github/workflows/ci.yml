@@ -50,7 +50,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: wispsy/peaches
-          ref: 184bab5e2eafc4d8db0b5c9b6df1f2c393092810
+          ref: 79ea8d21313f5d5c6fbe613e34f5ae7153a81c17
           path: peaches-qualification
           persist-credentials: false
       - name: Require Wispsy Core v2 and native test parity
