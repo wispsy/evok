@@ -1,7 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.18.0
 
+- Expose reusable PEP 440 and PEP 508 primitives. Validate marker syntax
+  without interpreter state and support arbitrary version equality.
+- Qualify source lint with Wispsy Core v2 and retain the separate Ruff audit.
 - Install, list, and remove verified, managed CPython with `ev python`.
   Use managed interpreters with the existing version selection options.
 - List and refresh the verified CPython inventory. Bundled releases cover
