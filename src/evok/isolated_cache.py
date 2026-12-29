@@ -245,7 +245,11 @@ def _run_isolated(
         ignore=lambda directory, names: _EXCLUDED_ROOT if Path(directory) == project.root else (),
     )
     staged = Project.load(source)
-    if staged.config != project.config or _inventory(source) != snapshot:
+    if (
+        staged.config != project.config or _inventory(source) != snapshot
+        or _qualified_wheels(staged, project.build_system.backend)
+        != _qualified_wheels(project, project.build_system.backend)
+    ):
         raise BuildError("Isolated build inputs changed while staging source")
     workspace = _WorkspaceBuilds(staged, state / "workspace", index_url)
     chain = (canonical_name(project.name),)
