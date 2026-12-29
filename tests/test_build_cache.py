@@ -432,6 +432,8 @@ def test_declared_cache_uses_verified_workspace_backend(tmp_path, wheel_index, m
     cold = build("cold")
     warm = build("warm")
     isolated = build_declared(project, tmp_path / "isolated", index_url=wheel_index.url)
+    backend_package = backend / "src/evok_build"
+    shutil.rmtree(backend_package / "__pycache__", ignore_errors=True)
     assert not wheel_index.requests
     for miss, hit, built in zip(cold.artifacts, warm.artifacts, isolated.artifacts, strict=True):
         assert (miss.cache, hit.cache, built.cache) == ("miss", "hit", "disabled")
@@ -442,3 +444,33 @@ def test_declared_cache_uses_verified_workspace_backend(tmp_path, wheel_index, m
         provenance, = hit.workspace_requirements
         assert provenance.path == "backend"
         assert provenance.pyproject_sha256 == hashlib.sha256(backend_manifest.read_bytes()).hexdigest()
+
+    original = backend_manifest.read_text(encoding="utf-8")
+    changed = original + "\n# A workspace input can change without changing the wheel bytes.\n"
+    stage = build_cache._stage
+
+    def change_member_after_hit(builder, plan, *args, **kwargs):
+        artifact = stage(builder, plan, *args, **kwargs)
+        assert artifact.cache == "hit"
+        if plan.project_root == project.resolve():
+            backend_manifest.write_text(changed, encoding="utf-8")
+        return artifact
+
+    with monkeypatch.context() as mutation:
+        mutation.setattr(build_cache, "_stage", change_member_after_hit)
+        with pytest.raises(BuildError, match="Workspace bootstrap inputs changed"):
+            build("changed")
+    assert not (tmp_path / "changed").exists()
+
+    rebuilt = build("rebuilt")
+    assert [artifact.cache for artifact in rebuilt.artifacts] == ["miss", "miss"]
+    for old, new in zip(warm.artifacts, rebuilt.artifacts, strict=True):
+        assert new.requirements == old.requirements and new.sha256 == old.sha256
+        assert new.input_sha256 != old.input_sha256
+        assert new.workspace_requirements != old.workspace_requirements
+
+    with (backend_package / "__init__.py").open("a", encoding="utf-8") as source:
+        source.write("\n# Changed workspace backend source\n")
+    fallback = build("fallback")
+    assert [artifact.cache for artifact in fallback.artifacts] == ["disabled", "disabled"]
+    assert all(artifact.requirements[0] != dependency for artifact in fallback.artifacts)
