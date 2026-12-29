@@ -315,8 +315,11 @@ for standalone projects with static metadata, a `src` layout, and a fixed
 `SOURCE_DATE_EPOCH`.
 The `uv-build` pin covers glibc Linux x64, macOS arm64, and Windows x64 wheels.
 Evok runs the hooks against a verified source snapshot and rechecks the source
-before publishing cached artifacts. Custom backend settings use the ordinary
-isolated build.
+before publishing cached artifacts. This profile requires regular, unlinked
+source files and directories. Unsupported source layouts, build requirements,
+and custom backend settings use the ordinary isolated build. These builds
+still produce a receipt with the artifact digests and the build requirements
+the hooks used.
 
 The isolated Hatchling profile uses `hatchling==1.27.0`, `packaging==26.4`,
 `pathspec==0.12.1`, `pluggy==1.7.0`, and `trove-classifiers==2025.5.9.12`.
