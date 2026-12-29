@@ -83,6 +83,24 @@ print(spec.contains("1.4.2"))  # True
 print(spec.contains("1.5.0"))  # False
 ```
 
+Import the packaging primitives directly when validating project metadata.
+These modules load without initializing the resolver or project environment:
+
+- `evok.pep440` parses versions and specifiers. Use
+  `BitPackedVersion.normalized` for the normalized spelling and
+  `SpecifierSet.contains` for version checks.
+- `evok.requirements.Requirement.parse` validates PEP 508 names, extras,
+  specifiers, direct references and marker syntax. The parsed name and
+  extras use normalized distribution identifiers.
+- `evok.markers.validate_marker` checks syntax without consulting the
+  interpreter. `marker_applies` evaluates a marker against supplied runtime
+  values or the current environment.
+
+Run `python scripts/qualify_specifiers.py` with Packaging 26.4 to compare
+normalization, accepted and rejected expressions, explicit version matching,
+and representative marker evaluations. The application resolver still owns
+candidate selection, source policy and environment-specific decisions.
+
 ---
 
 ## 4. `WheelCache` & `materialize_tree`
