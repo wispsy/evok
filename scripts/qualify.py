@@ -212,6 +212,30 @@ def qualify_isolated_cache(python: Path) -> None:
                 assert previous is None or identities == previous
                 previous = identities
             print(f"Pinned {backend} cold and warm artifacts match uv", flush=True)
+        report = outside / "fallback.json"
+        for backend, pins, configuration in (
+            ("setuptools.build_meta", ["setuptools==80.9.0"], ""),
+            ("flit_core.buildapi", ["flit-core==3.12.0"], '[tool.flit.module]\nname="cache_fixture"\n'),
+        ):
+            project = outside / backend
+            shutil.copytree(outside / "flit", project)
+            manifest = project / "pyproject.toml"
+            manifest.write_text(
+                '[project]\nname="cache-fixture"\nversion="1.0"\n'
+                'description="An isolated cache fixture"\nrequires-python=">=3.11"\n[build-system]\n'
+                f'requires={json.dumps(pins)}\nbuild-backend="{backend}"\n{configuration}',
+                encoding="utf-8",
+            )
+            subprocess.run([
+                str(python), "-I", "-m", "evok", "build", "--backend", "declared", "--cache",
+                "--dist", str(outside / "fallback"), "--receipt", str(report),
+            ], cwd=project, env=env | {"EVOK_CACHE_DIR": str(outside / "fallback-cache")},
+                check=True, timeout=180)
+            receipt = json.loads(report.read_bytes())
+            assert receipt["backend"] == backend and receipt["cache"] == "disabled"
+            assert {item["target"] for item in receipt["artifacts"]} == {"wheel", "sdist"}
+            assert all(item["cache"] == "disabled" for item in receipt["artifacts"])
+            print(f"{backend} uses the ordinary isolated build for the fallback fixture", flush=True)
 
 
 def main():
