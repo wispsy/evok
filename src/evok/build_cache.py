@@ -9,6 +9,7 @@ import shutil
 import sys
 import sysconfig
 import tempfile
+import zipfile
 import zlib
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
@@ -38,7 +39,7 @@ from evok.project import Project
 from evok.project_files import project_mutex, replace_project_file
 from evok.resolver import ResolutionError, canonical_name
 from evok.targets import ResolutionTarget, TargetContext
-from evok.wheel_install import plan_wheel_install
+from evok.wheel_install import _archive_files, plan_wheel_install
 from evok.wheel_tags import WheelName
 from evok.workspace import Workspace
 
@@ -49,6 +50,9 @@ _QUALIFIED_BACKEND_WHEEL = (
     "evok_build-0.2.2-py3-none-any.whl",
     "80487c6b32f6600e401c4cc42174f3641552d2d48a548f06bdaf81d1b1c1b3d0",
 )
+# The published wheel's members and executable modes. A workspace build can
+# have different compressed bytes on a different platform.
+_QUALIFIED_WORKSPACE_PAYLOAD = "5d35a6dec07ce44407f5038cdbd41e84c31f78c2c2f7e176de7341ecc4239b94"
 # Independently qualified with Evok Build 0.2.2. This wheel adds no startup hooks
 # or files that overlap the backend, and its contents are pinned by digest.
 _QUALIFIED_BOOTSTRAP_WHEEL = (
@@ -243,6 +247,15 @@ def _build_cache_root() -> Path:
     return cache
 
 
+def _workspace_wheel_payload(path: Path) -> str:
+    with zipfile.ZipFile(path) as wheel:
+        records = [
+            (name, info.external_attr >> 16 & 0o111, hashlib.sha256(wheel.read(info)).hexdigest())
+            for name, info in sorted(_archive_files(wheel).items())
+        ]
+    return hashlib.sha256(json.dumps(records, separators=(",", ":")).encode()).hexdigest()
+
+
 def _workspace_bootstrap(
     workspace: Workspace, context: TargetContext, stage: Path,
 ) -> _WorkspaceBootstrap | None:
@@ -255,7 +268,12 @@ def _workspace_bootstrap(
     builder, plan, key = planned
     manifest = _digest(member.root / "pyproject.toml")
     artifact = _stage(builder, plan, key, _build_cache_root() / key, stage, (), "")
-    if (plan.filename, artifact.sha256) != _QUALIFIED_BACKEND_WHEEL:
+    if plan.filename != _QUALIFIED_BACKEND_WHEEL[0]:
+        return None
+    try:
+        if _workspace_wheel_payload(artifact.path) != _QUALIFIED_WORKSPACE_PAYLOAD:
+            return None
+    except (OSError, ValueError, zipfile.BadZipFile):
         return None
     source = WorkspaceBuildRequirement(
         "evok-build", member.root.relative_to(workspace.root).as_posix(), manifest,
@@ -300,6 +318,8 @@ def _verified_bootstrap(
         workspace_bootstrap = _workspace_bootstrap(workspace, context, stage)
         if workspace_bootstrap is None:
             return None
+        expected.remove(_QUALIFIED_BACKEND_WHEEL)
+        expected.add((workspace_bootstrap.wheel.filename, workspace_bootstrap.wheel.sha256))
 
     # Only the verified workspace wheel can participate in the cache probe.
     local_names = frozenset({"evok-build"}) if workspace_bootstrap else frozenset()

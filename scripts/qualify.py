@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -33,6 +34,14 @@ def backend_wheels(directory: Path | None) -> list[str]:
     if len(wheels) != 1:
         raise ValueError("Select exactly one local evok-build wheel")
     return [str(wheels[0])]
+
+
+def wheel_members(path: Path) -> dict[str, tuple[int, bytes]]:
+    with zipfile.ZipFile(path) as wheel:
+        return {
+            info.filename: (info.external_attr >> 16 & 0o111, wheel.read(info))
+            for info in wheel.infolist() if not info.is_dir()
+        }
 
 
 def qualify_pinned_cache(python: Path) -> None:
@@ -100,8 +109,10 @@ def qualify_pinned_cache(python: Path) -> None:
                     "uv", "build", "--force-pep517", "--no-config", "--no-index", "--python",
                     str(python), "--wheel", "--out-dir", str(member_wheels),
                 ], reference_member)
-                filename, digest = wheels["evok-build"]
-                assert hashlib.sha256((member_wheels / filename).read_bytes()).hexdigest() == digest
+                filename, _ = wheels["evok-build"]
+                built_wheel = member_wheels / filename
+                assert wheel_members(built_wheel) == wheel_members(outside / "wheels" / filename)
+                digest = hashlib.sha256(built_wheel.read_bytes()).hexdigest()
                 packaging, checksum = wheels["packaging"]
                 shutil.copyfile(outside / "wheels" / packaging, member_wheels / packaging)
                 workspace = (
@@ -136,7 +147,8 @@ def qualify_pinned_cache(python: Path) -> None:
                     assert (output / name).read_bytes() == (reference / name).read_bytes(), name
                     assert item["cache"] == status and item["input_sha256"], item
                     assert item["requirements"] == item["bootstrap_requirements"], item
-                    assert [tuple(wheel) for wheel in item["requirements"]] == list(wheels.values()), item
+                    expected = [(filename, digest), wheels["packaging"]] if scope == "member" else list(wheels.values())
+                    assert [tuple(wheel) for wheel in item["requirements"]] == expected, item
                     if scope == "member":
                         source, = item["workspace_requirements"]
                         assert (source["path"], source["filename"], source["sha256"]) == ("be", filename, digest)
