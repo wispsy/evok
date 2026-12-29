@@ -72,6 +72,8 @@ def _walk_error(error: OSError) -> None:
 
 
 def _custom_environment(backend: str) -> bool:
+    if any(name.startswith(("LD_", "DYLD_")) for name in os.environ):
+        return True
     if backend == "flit_core.buildapi":
         return any(name.startswith("FLIT_") for name in os.environ)
     return any(name.startswith("UV_") and name not in _UV_FRONTEND_ENV for name in os.environ)
@@ -124,6 +126,9 @@ def _static_metadata(project: Project) -> bool:
     metadata = project.config.get("project", {})
     if not project.name or not project.version or "description" not in metadata or project.metadata.dynamic:
         return False
+    module = re.sub(r"[-_.]+", "_", project.name)
+    if not ((project.root / "src" / module / "__init__.py").is_file() or (project.root / "src" / f"{module}.py").is_file()):
+        return False
     paths = list(metadata.get("license-files", ()))
     for field in ("readme", "license"):
         declaration = metadata.get(field)
@@ -153,7 +158,7 @@ def _read_artifacts(
     cache: Path, key: str, stage: Path, requirements: tuple[tuple[str, str], ...],
 ) -> tuple[DeclaredArtifact, ...] | None:
     receipt = cache / "receipt.json"
-    if is_redirect(receipt):
+    if is_redirect(receipt) or not receipt.is_file():
         return None
     try:
         record = json.loads(receipt.read_bytes())
@@ -290,6 +295,7 @@ def build_isolated_cached(
         if (
             _inventory(project.root) != snapshot or os.environ.get("SOURCE_DATE_EPOCH") != epoch
             or _custom_environment(backend) or _qualified_wheels(project, backend) != qualified
+            or Workspace.discover(project.root) is not None
             or _input_key(project, snapshot, epoch, plan.wheels, config_settings) != key
         ):
             raise BuildError("Isolated build inputs changed before publishing cached artifacts")

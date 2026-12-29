@@ -311,7 +311,8 @@ with the cache disabled. A receipt reports each artifact's hit, miss, or
 disabled state.
 
 Evok also qualifies isolated `flit-core==3.12.0` and `uv-build==0.13.9` builds
-for standalone projects with static metadata and a fixed `SOURCE_DATE_EPOCH`.
+for standalone projects with static metadata, a `src` layout, and a fixed
+`SOURCE_DATE_EPOCH`.
 The `uv-build` pin covers glibc Linux x64, macOS arm64, and Windows x64 wheels.
 Evok runs the hooks against a verified source snapshot and rechecks the source
 before publishing cached artifacts. Custom backend settings use the ordinary
