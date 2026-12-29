@@ -18,6 +18,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from evok.build_cache import _build_cache_root, _digest
+from evok.cache import default_cache_dir
 from evok.declared_build import (
     BuildError,
     BuildReceipt,
@@ -45,6 +46,21 @@ _FLIT_WHEEL = (
     "flit_core-3.12.0-py3-none-any.whl",
     "e7a0304069ea895172e3c7bb703292e992c5d1555dd1233ab7b5621b5b69e62c",
 )
+_UV_BUILD_WHEELS = frozenset({
+    (
+        "uv_build-0.13.9-py3-none-macosx_11_0_arm64.whl",
+        "cb4356558f1e44e52897695b9a9e3506b73ad5f59cbe93a4ff1dd9a740fae04c",
+    ),
+    (
+        "uv_build-0.13.9-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+        "56fce70783044968debb3277cb75e7bcdf0e5fc899bbfa5660f15ae338c11830",
+    ),
+    (
+        "uv_build-0.13.9-py3-none-win_amd64.whl",
+        "54210df08180d2e55222ff390cf53ac5ed5902f166decff210cc32955d0317fd",
+    ),
+})
+_UV_FRONTEND_ENV = {"UV_CACHE_DIR", "UV_NO_CACHE", "UV_NO_CONFIG", "UV_PYTHON_DOWNLOADS"}
 
 
 def _key(value) -> str:
@@ -55,8 +71,31 @@ def _walk_error(error: OSError) -> None:
     raise error
 
 
-def _custom_environment() -> bool:
-    return any(name.startswith("FLIT_") for name in os.environ)
+def _custom_environment(backend: str) -> bool:
+    if backend == "flit_core.buildapi":
+        return any(name.startswith("FLIT_") for name in os.environ)
+    return any(name.startswith("UV_") and name not in _UV_FRONTEND_ENV for name in os.environ)
+
+
+def _qualified_wheels(project: Project, backend: str) -> frozenset[tuple[str, str]]:
+    tool = project.config.get("tool", {})
+    if "evok" in tool:
+        return frozenset()
+    requires = project.build_system.requires
+    if (
+        backend == "flit_core.buildapi" and "flit" not in tool
+        and requires in (("flit-core==3.12.0",), ("flit_core==3.12.0",))
+    ):
+        return frozenset({_FLIT_WHEEL})
+    if (
+        backend == "uv_build" and "uv" not in tool
+        and requires in (("uv-build==0.13.9",), ("uv_build==0.13.9",))
+        and not any(
+            (directory / "uv.toml").exists() for directory in (project.root, *project.root.parents)
+        )
+    ):
+        return _UV_BUILD_WHEELS
+    return frozenset()
 
 
 def _inventory(root: Path) -> str | None:
@@ -200,16 +239,21 @@ def _run_isolated(
 def build_isolated_cached(
     project: Project, destination: Path | str, index_url: str, config_settings: dict | None,
 ) -> BuildReceipt | None:
-    """Reuse outputs from the pinned Flit backend for a static standalone project."""
+    """Reuse outputs from a pinned backend for a static standalone project."""
     epoch = os.environ.get("SOURCE_DATE_EPOCH", "")
     destination = Path(destination).resolve()
-    settings = project.config.get("tool", {})
+    backend = project.build_system.backend
+    qualified = _qualified_wheels(project, backend)
+    cache_directory = default_cache_dir().resolve()
     if (
-        project.build_system.requires not in (("flit-core==3.12.0",), ("flit_core==3.12.0",))
+        not qualified
         or not re.fullmatch(r"[0-9]{1,10}", epoch) or int(epoch) > _MAX_ARCHIVE_EPOCH
-        or {"flit", "evok"} & settings.keys() or _custom_environment()
+        or _custom_environment(backend)
         or not _static_metadata(project) or Workspace.discover(project.root) is not None
         or (destination.is_relative_to(project.root) and destination != project.root / "dist")
+        or (cache_directory.is_relative_to(project.root) and not any(
+            cache_directory.is_relative_to(project.root / name) for name in _EXCLUDED_ROOT
+        ))
     ):
         return None
     try:
@@ -227,7 +271,7 @@ def build_isolated_cached(
     except ResolutionError:
         return None
     requirements = tuple((wheel.filename, wheel.sha256) for wheel in plan.wheels)
-    if requirements != (_FLIT_WHEEL,):
+    if len(requirements) != 1 or requirements[0] not in qualified:
         return None
     client = PyPISimpleClient(plan.index_url)
     for wheel in plan.wheels:
@@ -245,7 +289,7 @@ def build_isolated_cached(
             artifacts = _run_isolated(project, state, snapshot, plan.index_url, plan.wheels, config_settings, key)
         if (
             _inventory(project.root) != snapshot or os.environ.get("SOURCE_DATE_EPOCH") != epoch
-            or _custom_environment()
+            or _custom_environment(backend) or _qualified_wheels(project, backend) != qualified
             or _input_key(project, snapshot, epoch, plan.wheels, config_settings) != key
         ):
             raise BuildError("Isolated build inputs changed before publishing cached artifacts")
@@ -253,6 +297,6 @@ def build_isolated_cached(
             _store_artifacts(cache, key, artifacts)
         published = _publish_artifacts(artifacts, destination)
     return BuildReceipt(
-        project.build_system.backend, manifest, sys.version.split()[0], sys.implementation.name,
+        backend, manifest, sys.version.split()[0], sys.implementation.name,
         sysconfig.get_platform(), tuple(sorted(config_settings or {})), published, (),
     )
