@@ -292,9 +292,12 @@ Either backend form accepts the qualified `packaging==26.4` bootstrap wheel.
 Evok follows the same index routing as an isolated build, including named
 indexes configured for the project or inherited from a workspace. A source
 with a local wheel path and `sha256` can also supply a qualified bootstrap
-wheel. Evok rechecks the selected local wheel before publishing artifacts. A build
-that selects a workspace project or another source that needs building uses
-the isolated hooks. Evok verifies the complete set
+wheel. A workspace member can supply `evok-build==0.2.2` when it uses the
+qualified in-tree backend, has no build dependencies of its own, and produces
+the published wheel's files and executable modes. Evok records the locally
+built wheel digest, relative member path, and manifest digest and rechecks
+its build inputs before publishing. Other workspace builds
+use the isolated hooks. Evok verifies the complete set
 of bootstrap wheel digests and includes it in each artifact's cache identity
 and receipt. Other dependency sets run the isolated hooks on every build.
 
