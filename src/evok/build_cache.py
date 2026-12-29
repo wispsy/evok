@@ -381,6 +381,12 @@ def build_declared_cached(
                             project, destination, backend_paths=paths, bootstrap=bootstrap,
                             config_settings=config_settings,
                         )
+    if backend in {"flit_core.buildapi", "hatchling.build", "uv_build"} and not paths:
+        from evok.isolated_cache import build_isolated_cached
+
+        receipt = build_isolated_cached(project, destination, index_url, config_settings)
+        if receipt is not None:
+            return receipt
     return build_declared(
         directory, destination, index_url=index_url, config_settings=config_settings,
     )

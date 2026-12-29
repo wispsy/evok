@@ -170,7 +170,7 @@ def cmd_build_declared(args: argparse.Namespace, directory: Path, dist: Path) ->
                 raise ValueError("--receipt requires executing the declared build")
             print(preview_declared(directory, dist, config_keys=tuple(sorted(settings))))
             if args.cache:
-                print("Cache reuse requires a qualified Evok Build backend.")
+                print("Cache reuse requires a qualified backend and build inputs.")
             return 0
         build = build_declared_cached if args.cache else build_declared
         receipt = build(
@@ -911,7 +911,7 @@ def main(argv: list[str] | None = None, *, _selected: bool = False) -> int:
     p_build.add_argument("path", nargs="?", default=".", help="Project directory")
     p_build.add_argument("--dist", help="Output directory")
     p_build.add_argument("--backend", choices=("native", "declared"), default="native")
-    p_build.add_argument("--cache", action="store_true", help="Reuse verified Evok Build artifacts")
+    p_build.add_argument("--cache", action="store_true", help="Reuse verified build artifacts")
     p_build.add_argument("--config-setting", action="append", default=[], metavar="KEY=VALUE")
     p_build.add_argument("--index-url", default="https://pypi.org/simple/")
     p_build.add_argument("--receipt", type=Path, help="Write a verified declared build receipt")
