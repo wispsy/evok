@@ -17,6 +17,7 @@ WINDOWS_TESTS = (
     "tests/test_run.py", "tests/test_artifact_cache.py", "tests/test_wheel_tags.py",
     "tests/test_wheel_install.py", "tests/test_workspace.py::test_workspace_member_patterns_are_case_sensitive",
     "tests/test_declared_build.py::test_declared_build_extends_isolated_requirements_and_validates_metadata",
+    "tests/test_build_cache.py::test_declared_cache_rechecks_local_bootstrap_wheels",
 )
 
 
@@ -34,7 +35,17 @@ def backend_wheels(directory: Path | None) -> list[str]:
 
 
 def qualify_pinned_cache(python: Path) -> None:
-    """Compare standalone and workspace cache output with the published backend."""
+    """Compare cached output with independent builds using the published wheels."""
+    wheels = {
+        "evok-build": (
+            "evok_build-0.2.2-py3-none-any.whl",
+            "80487c6b32f6600e401c4cc42174f3641552d2d48a548f06bdaf81d1b1c1b3d0",
+        ),
+        "packaging": (
+            "packaging-26.4-py3-none-any.whl",
+            "81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2",
+        ),
+    }
     with tempfile.TemporaryDirectory(prefix="evok-pinned-cache-") as temporary:
         outside = Path(temporary)
         project = outside / "project"
@@ -48,23 +59,44 @@ def qualify_pinned_cache(python: Path) -> None:
             encoding="utf-8",
         )
         reference = outside / "reference"
-        run([
+        uv_build = [
             "uv", "build", "--force-pep517", "--no-config", "--python", str(python),
-            "--sdist", "--wheel", "--out-dir", str(reference),
-        ], project)
-        for scope in ("standalone", "workspace"):
-            if scope == "workspace":
-                (outside / "pyproject.toml").write_text(
-                    '[tool.evok.workspace]\npackage = false\nmembers = ["project"]\n',
-                    encoding="utf-8",
+            "--sdist", "--wheel",
+        ]
+        run([*uv_build, "--out-dir", str(reference)], project)
+        for scope in ("standalone", "workspace", "named", "local"):
+            workspace = '[tool.evok.workspace]\npackage = false\nmembers = ["project"]\n'
+            index_args = []
+            if scope == "named":
+                workspace += (
+                    '[tool.evok.indexes]\npublished = "https://pypi.org/simple/"\n'
+                    '[tool.evok.sources]\nevok-build = { index = "published" }\n'
+                    'packaging = { index = "published" }\n'
                 )
+            if scope == "local":
+                wheelhouse = outside / "wheels"
+                wheelhouse.mkdir()
+                workspace += '[tool.evok.sources]\n'
+                for name, (filename, digest) in wheels.items():
+                    cached = outside / "standalone-cache" / "artifacts" / "sha256" / f"{digest}.whl"
+                    shutil.copyfile(cached, wheelhouse / filename)
+                    workspace += f'{name} = {{ path = "wheels/{filename}", sha256 = "{digest}" }}\n'
+                reference = outside / "local-reference"
+                run([
+                    *uv_build, "--no-index", "--find-links", str(wheelhouse),
+                    "--out-dir", str(reference),
+                ], project)
+            if scope in {"named", "local"}:
+                index_args = ["--index-url", "http://127.0.0.1:1/simple/"]
+            if scope != "standalone":
+                (outside / "pyproject.toml").write_text(workspace, encoding="utf-8")
             previous = None
             for kind, status in (("cold", "miss"), ("warm", "hit")):
                 output = outside / f"{scope}-{kind}"
                 receipt = outside / f"{scope}-{kind}.json"
                 subprocess.run(
                     [str(python), "-I", "-m", "evok", "build", "--backend", "declared", "--cache",
-                     "--dist", str(output), "--receipt", str(receipt)],
+                     "--dist", str(output), "--receipt", str(receipt), *index_args],
                     cwd=project, env=os.environ | {"EVOK_CACHE_DIR": str(outside / f"{scope}-cache")},
                     check=True, timeout=180,
                 )
@@ -76,9 +108,7 @@ def qualify_pinned_cache(python: Path) -> None:
                     assert (output / name).read_bytes() == (reference / name).read_bytes(), name
                     assert item["cache"] == status and item["input_sha256"], item
                     assert item["requirements"] == item["bootstrap_requirements"], item
-                    assert [wheel[0] for wheel in item["requirements"]] == [
-                        "evok_build-0.2.2-py3-none-any.whl", "packaging-26.4-py3-none-any.whl",
-                    ], item
+                    assert [tuple(wheel) for wheel in item["requirements"]] == list(wheels.values()), item
                     inputs[name] = item["input_sha256"]
                 assert previous is None or inputs == previous
                 previous = inputs
