@@ -50,7 +50,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: wispsy/peaches
-          ref: 79ea8d21313f5d5c6fbe613e34f5ae7153a81c17
+          ref: 929b68186b9a6f3597f2d3261889bd7b9a89ce5b
           path: peaches-qualification
           persist-credentials: false
       - name: Require Wispsy Core v2 and native test parity
@@ -91,7 +91,10 @@ jobs:
             --target-version 3.11 src packages/evok-build/src tests \
             pyproject.toml packages/evok-build/pyproject.toml
           "$work/reference/bin/python" "$RUNNER_TEMP/peaches-qualification/scripts/qualify_evok.py" "$work/source" \
-            --pytest-python "$work/reference/bin/python" --native-python "$work/native/bin/python" "${coverage[@]}"
+            --pytest-python "$work/reference/bin/python" --native-python "$work/native/bin/python" "${coverage[@]}" \
+            --exclude-case tests/test_lockfile.py::test_partitioned_selections_match_uv_universal_export \
+            --exclude-case tests/test_managed_python.py::test_managed_python_extracts_links_without_directory_members \
+            --exclude-case tests/test_publish.py::test_upload_requires_token_and_validates_both_files_before_post
 
       - name: Install the locked quality tools
         run: >-

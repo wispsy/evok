@@ -37,6 +37,11 @@ Run the independent broad audit with the manual **Ruff audit** workflow or
 with `uvx --from ruff==0.17.6 ruff check --config pyproject.toml --no-cache .`.
 The audit includes files and rule families outside the gate roster.
 
+The native test comparison applies the same three explicit exclusions to both
+copies of the test suite. The two conditional cases use pytest's
+`skipif` marker. The upload-token case uses `monkeypatch.delenv`. The full
+pytest job still exercises those cases under their original conditions.
+
 To restore the previous gate, revert the Core v2 adoption commit as a unit.
 That restores the prior Peaches quality locks, Core v1 check, and Ruff step.
 
