@@ -249,8 +249,8 @@ def test_declared_cache_checks_the_selected_pinned_backend(wheel_index, tmp_path
     assert [item.cache for item in floating.artifacts] == ["disabled", "disabled"]
 
 
-@pytest.mark.parametrize("workspace", [False, True], ids=["standalone", "workspace"])
-def test_declared_cache_verifies_the_entire_bootstrap_set(tmp_path, wheel_index, monkeypatch, workspace):
+@pytest.mark.parametrize("scope", ["standalone", "workspace", "named"])
+def test_declared_cache_verifies_the_entire_bootstrap_set(tmp_path, wheel_index, monkeypatch, scope):
     project = tmp_path / "project"
     package = project / "src" / "example"
     package.mkdir(parents=True)
@@ -264,52 +264,60 @@ def test_declared_cache_verifies_the_entire_bootstrap_set(tmp_path, wheel_index,
         'backend-path=["vendor"]\n[tool.evok-build]\nsource-include=["vendor/**"]\n',
         encoding="utf-8",
     )
-    if workspace:
-        (tmp_path / "pyproject.toml").write_text(
-            '[tool.evok.workspace]\npackage=false\nmembers=["project"]\n', encoding="utf-8",
+    root_manifest = tmp_path / "pyproject.toml"
+    root_config = '[tool.evok.workspace]\npackage=false\nmembers=["project"]\n'
+    if scope == "named":
+        root_config += (
+            '\n[tool.evok.indexes]\nother="https://other.example.test/simple/"\n'
+            f'pinned="{wheel_index.url}"\n[tool.evok.sources]\npackaging={{index="pinned"}}\n'
         )
+    if scope != "standalone":
+        root_manifest.write_text(root_config, encoding="utf-8")
+    index_url = "https://default.example.test/simple/" if scope == "named" else wheel_index.url
     wheel_url = wheel_index.add("packaging", "26.4")
     record, = wheel_index.files["packaging"]
     dependency = record["filename"], record["hashes"]["sha256"]
     monkeypatch.setattr("evok.build_cache._QUALIFIED_BOOTSTRAP_WHEEL", dependency)
 
-    cold = build_declared_cached(project, tmp_path / "cold", index_url=wheel_index.url)
-    warm = build_declared_cached(project, tmp_path / "warm", index_url=wheel_index.url)
-    ordinary = build_declared(project, tmp_path / "ordinary", index_url=wheel_index.url)
+    cold = build_declared_cached(project, tmp_path / "cold", index_url=index_url)
+    warm = build_declared_cached(project, tmp_path / "warm", index_url=index_url)
+    ordinary = build_declared(project, tmp_path / "ordinary", index_url=index_url)
     assert wheel_url in wheel_index.requests
+    assert not any(url.startswith(("https://other.", "https://default.")) for url in wheel_index.requests)
     for miss, hit, built in zip(cold.artifacts, warm.artifacts, ordinary.artifacts, strict=True):
         assert (miss.cache, hit.cache, built.cache) == ("miss", "hit", "disabled")
         assert hit.bootstrap_requirements == hit.requirements == built.requirements == (dependency,)
         assert hit.sha256 == miss.sha256 == built.sha256
 
-    if workspace:
+    if scope != "standalone":
         shutil.rmtree(backend / "__pycache__", ignore_errors=True)
-        root_manifest = tmp_path / "pyproject.toml"
-        root_config = root_manifest.read_text(encoding="utf-8")
         stage = build_cache._stage
+        changed_config = (
+            root_config.replace('packaging={index="pinned"}', 'packaging={index="other"}')
+            if scope == "named"
+            else root_config + '\n[tool.evok.sources]\npackaging = {index = true}\n'
+        )
 
         def configure_source_after_hit(*args, **kwargs):
             artifact = stage(*args, **kwargs)
             assert artifact.cache == "hit"
-            root_manifest.write_text(
-                root_config + '\n[tool.evok.sources]\npackaging = {index = true}\n',
-                encoding="utf-8",
-            )
+            root_manifest.write_text(changed_config, encoding="utf-8")
             return artifact
 
         with monkeypatch.context() as changed:
             changed.setattr(build_cache, "_stage", configure_source_after_hit)
             with pytest.raises(BuildError, match="Declared backend changed"):
-                build_declared_cached(project, tmp_path / "changed-sources", index_url=wheel_index.url)
+                build_declared_cached(project, tmp_path / "changed-sources", index_url=index_url)
         assert not (tmp_path / "changed-sources").exists()
-        overridden = build_declared_cached(project, tmp_path / "overridden", index_url=wheel_index.url)
-        assert [item.cache for item in overridden.artifacts] == ["disabled", "disabled"]
-        assert [item.sha256 for item in overridden.artifacts] == [item.sha256 for item in warm.artifacts]
+        if scope == "workspace":
+            overridden = build_declared_cached(project, tmp_path / "overridden", index_url=index_url)
+            assert [item.cache for item in overridden.artifacts] == ["hit", "hit"]
+            assert [item.sha256 for item in overridden.artifacts] == [item.sha256 for item in warm.artifacts]
         root_manifest.write_text(root_config, encoding="utf-8")
 
     monkeypatch.setattr(
         "evok.build_cache._QUALIFIED_BOOTSTRAP_WHEEL", (dependency[0], "0" * 64),
     )
-    other_wheel = build_declared_cached(project, tmp_path / "other-wheel", index_url=wheel_index.url)
+    other_wheel = build_declared_cached(project, tmp_path / "other-wheel", index_url=index_url)
     assert [item.cache for item in other_wheel.artifacts] == ["disabled", "disabled"]
     assert all(item.requirements == (dependency,) for item in other_wheel.artifacts)

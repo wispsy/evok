@@ -284,20 +284,20 @@ values.
 Use `--backend declared --cache` to reuse verified wheel and sdist artifacts
 with the qualified Evok Build 0.2.2 implementation. The project can use a
 source-only `backend-path` copy that matches the installed backend and has no
-build requirements. A standalone project or a member of a plain workspace
-can also use `evok_build.backend`
+build requirements. A standalone project or workspace member can also use `evok_build.backend`
 with `requires = ["evok-build==0.2.2"]` and no `backend-path`. For a pinned
 backend, Evok resolves the requirement on the selected index and verifies
 the published wheel digest before using the cache, including on a warm build.
 Either backend form accepts the qualified `packaging==26.4` bootstrap wheel.
-Workspace members with pinned bootstrap wheels qualify when the workspace
-has no source claims, named indexes, or member names matching the build
-requirements. Evok verifies the complete set
+Evok follows the same index routing as an isolated build, including named
+indexes configured for the project or inherited from a workspace. A build
+that selects a workspace project or another source that needs building uses
+the isolated hooks. Evok verifies the complete set
 of bootstrap wheel digests and includes it in each artifact's cache identity
 and receipt. Other dependency sets run the isolated hooks on every build.
 
-Both forms use the equivalent native build path for projects without Evok
-source settings. The qualified hooks ignore config settings. The cache keys
+Both forms use the equivalent native build path for eligible projects.
+The qualified hooks ignore config settings. The cache keys
 still distinguish setting values and the order of repeated values. They also
 cover the selected project files, backend files, pinned wheel identity when
 applicable, interpreter, platform, compression library, and target. Other

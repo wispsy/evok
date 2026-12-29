@@ -239,23 +239,13 @@ class _WorkspaceBuilds:
         )
 
 
-def _environment(
-    project: Project,
-    state: Path,
-    index_url: str,
-    requirements: tuple[str, ...],
-    workspace_builds: _WorkspaceBuilds,
-    chain: tuple[str, ...],
-    previous: tuple[WheelFile, ...] | None = None,
-    *,
+def _build_inputs(
+    project: Project, requirements: tuple[str, ...], workspace: Workspace | None, *,
     locked: bool = False,
-):
-    manifest = state / "pyproject.toml"
-    manifest.write_text('[project]\nname = "build-environment"\n', encoding="utf-8")
-    workspace = workspace_builds.workspace
+) -> InstallInputs:
     sources = workspace.sources if workspace else declared_sources(project, {})
-    inputs = InstallInputs(
-        Project.load(state),
+    return InstallInputs(
+        project,
         requirements,
         index_only=_index_only(sources),
         unclaimed_members=(
@@ -273,6 +263,25 @@ def _environment(
         source_root=workspace.root if workspace else project.root,
         indexes={} if locked else declared_indexes(workspace.root_project if workspace else project),
         index_sources={} if locked else _index_sources(sources),
+    )
+
+
+def _environment(
+    project: Project,
+    state: Path,
+    index_url: str,
+    requirements: tuple[str, ...],
+    workspace_builds: _WorkspaceBuilds,
+    chain: tuple[str, ...],
+    previous: tuple[WheelFile, ...] | None = None,
+    *,
+    locked: bool = False,
+):
+    manifest = state / "pyproject.toml"
+    manifest.write_text('[project]\nname = "build-environment"\n', encoding="utf-8")
+    inputs = replace(
+        _build_inputs(project, requirements, workspace_builds.workspace, locked=locked),
+        project=Project.load(state),
     )
     context = TargetContext(ResolutionTarget.current())
     plan = _resolve_install(

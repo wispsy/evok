@@ -423,10 +423,11 @@ def _resolve_install(
     *,
     allow_new_wheels: bool = False,
     build_candidate: Callable[[str], WheelCandidate] | None = None,
+    wheels_only: bool = False,
 ) -> InstallPlan:
     provider = PyPIProvider(
         index_url, context=context, locked_wheels=locked_wheels, allow_new_wheels=allow_new_wheels,
-        indexes=inputs.indexes, index_sources=inputs.index_sources,
+        indexes=inputs.indexes, index_sources=inputs.index_sources, wheels_only=wheels_only,
     )
     graph = Resolver(_LocalProvider(provider, inputs, build_candidate), applies=context.applies).resolve(
         list(inputs.requirements)
