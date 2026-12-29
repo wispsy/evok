@@ -1,3 +1,4 @@
+import os
 import shutil
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -9,6 +10,29 @@ from evok_build import Builder
 from evok import isolated_cache
 from evok.build_cache import build_declared_cached
 from evok.declared_build import BuildError, build_declared
+
+
+@pytest.mark.parametrize("kind", ["directory", "file", "hardlink"])
+def test_isolated_inventory_refuses_source_links(tmp_path, kind):
+    root = tmp_path / "project"
+    root.mkdir()
+    target = tmp_path / "outside"
+    if kind == "directory":
+        target.mkdir()
+    else:
+        target.write_text("source", encoding="utf-8")
+    assert isolated_cache._inventory(root) is not None
+
+    link = root / "linked"
+    try:
+        if kind == "hardlink":
+            os.link(target, link)
+        else:
+            link.symlink_to(target, target_is_directory=kind == "directory")
+    except (OSError, NotImplementedError) as error:
+        pytest.skip(f"Cannot create {kind} link: {error}")
+
+    assert isolated_cache._inventory(root) is None
 
 
 def test_isolated_cache_replays_verified_artifacts(tmp_path, wheel_index, monkeypatch):
@@ -97,7 +121,16 @@ def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
     assert [item.cache for item in invalidated.artifacts] == ["miss", "miss"]
     assert invalidated.artifacts[0].sha256 != cold.artifacts[0].sha256
 
+    with monkeypatch.context() as changed:
+        changed.setattr(isolated_cache, "_FLIT_WHEEL", (wheel.path.name, "0" * 64))
+        fallback = build("unqualified-wheel")
+        assert [item.cache for item in fallback.artifacts] == ["disabled", "disabled"]
+        assert [item.sha256 for item in fallback.artifacts] == [item.sha256 for item in invalidated.artifacts]
+        assert all(item.input_sha256 is None and item.requirements == (dependency,) for item in fallback.artifacts)
+    assert [item.cache for item in build("qualified-again").artifacts] == ["hit", "hit"]
+
     monkeypatch.setenv("SOURCE_DATE_EPOCH", "1700000002")
+
     def interrupt(*args):
         raise OSError("interrupted receipt publication")
 
