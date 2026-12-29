@@ -425,6 +425,7 @@ def test_declared_cache_uses_verified_workspace_backend(tmp_path, wheel_index, m
     wheel = builder.execute(builder.plan("wheel"), tmp_path / "wheels")
     dependency = wheel.path.name, wheel.sha256
     monkeypatch.setattr(build_cache, "_QUALIFIED_BACKEND_WHEEL", dependency)
+    monkeypatch.setattr(build_cache, "_QUALIFIED_WORKSPACE_PAYLOAD", build_cache._workspace_wheel_payload(wheel.path))
 
     def build(name):
         return build_declared_cached(project, tmp_path / name, index_url=wheel_index.url)

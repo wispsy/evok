@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -18,6 +19,7 @@ WINDOWS_TESTS = (
     "tests/test_wheel_install.py", "tests/test_workspace.py::test_workspace_member_patterns_are_case_sensitive",
     "tests/test_declared_build.py::test_declared_build_extends_isolated_requirements_and_validates_metadata",
     "tests/test_build_cache.py::test_declared_cache_rechecks_local_bootstrap_wheels",
+    "tests/test_build_cache.py::test_declared_cache_uses_verified_workspace_backend",
 )
 
 
@@ -32,6 +34,14 @@ def backend_wheels(directory: Path | None) -> list[str]:
     if len(wheels) != 1:
         raise ValueError("Select exactly one local evok-build wheel")
     return [str(wheels[0])]
+
+
+def wheel_members(path: Path) -> dict[str, tuple[int, bytes]]:
+    with zipfile.ZipFile(path) as wheel:
+        return {
+            info.filename: (info.external_attr >> 16 & 0o111, wheel.read(info))
+            for info in wheel.infolist() if not info.is_dir()
+        }
 
 
 def qualify_pinned_cache(python: Path) -> None:
@@ -64,7 +74,7 @@ def qualify_pinned_cache(python: Path) -> None:
             "--sdist", "--wheel",
         ]
         run([*uv_build, "--out-dir", str(reference)], project)
-        for scope in ("standalone", "workspace", "named", "local"):
+        for scope in ("standalone", "workspace", "named", "local", "member"):
             workspace = '[tool.evok.workspace]\npackage = false\nmembers = ["project"]\n'
             index_args = []
             if scope == "named":
@@ -86,7 +96,36 @@ def qualify_pinned_cache(python: Path) -> None:
                     *uv_build, "--no-index", "--find-links", str(wheelhouse),
                     "--out-dir", str(reference),
                 ], project)
-            if scope in {"named", "local"}:
+            if scope == "member":
+                member = outside / "be"
+                reference_member = outside / "ref-be"
+                shutil.copytree(
+                    ROOT / "packages/evok-build", member,
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "dist", ".evok"),
+                )
+                shutil.copytree(member, reference_member)
+                member_wheels = outside / "mw"
+                run([
+                    "uv", "build", "--force-pep517", "--no-config", "--no-index", "--python",
+                    str(python), "--wheel", "--out-dir", str(member_wheels),
+                ], reference_member)
+                filename, _ = wheels["evok-build"]
+                built_wheel = member_wheels / filename
+                assert wheel_members(built_wheel) == wheel_members(outside / "wheels" / filename)
+                digest = hashlib.sha256(built_wheel.read_bytes()).hexdigest()
+                packaging, checksum = wheels["packaging"]
+                shutil.copyfile(outside / "wheels" / packaging, member_wheels / packaging)
+                workspace = (
+                    '[tool.evok.workspace]\npackage = false\nmembers = ["project", "be"]\n'
+                    '[tool.evok.sources]\nevok-build = { workspace = true }\n'
+                    f'packaging = {{ path = "mw/{packaging}", sha256 = "{checksum}" }}\n'
+                )
+                reference = outside / "member-ref"
+                run([
+                    *uv_build, "--no-index", "--find-links", str(member_wheels),
+                    "--out-dir", str(reference),
+                ], project)
+            if scope in {"named", "local", "member"}:
                 index_args = ["--index-url", "http://127.0.0.1:1/simple/"]
             if scope != "standalone":
                 (outside / "pyproject.toml").write_text(workspace, encoding="utf-8")
@@ -108,7 +147,14 @@ def qualify_pinned_cache(python: Path) -> None:
                     assert (output / name).read_bytes() == (reference / name).read_bytes(), name
                     assert item["cache"] == status and item["input_sha256"], item
                     assert item["requirements"] == item["bootstrap_requirements"], item
-                    assert [tuple(wheel) for wheel in item["requirements"]] == list(wheels.values()), item
+                    expected = [(filename, digest), wheels["packaging"]] if scope == "member" else list(wheels.values())
+                    assert [tuple(wheel) for wheel in item["requirements"]] == expected, item
+                    if scope == "member":
+                        source, = item["workspace_requirements"]
+                        assert (source["path"], source["filename"], source["sha256"]) == ("be", filename, digest)
+                        assert source["pyproject_sha256"] == hashlib.sha256(
+                            (member / "pyproject.toml").read_bytes()
+                        ).hexdigest()
                     inputs[name] = item["input_sha256"]
                 assert previous is None or inputs == previous
                 previous = inputs
