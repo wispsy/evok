@@ -69,11 +69,12 @@ brew install evok
 #### Shell installer
 
 On macOS and Linux, install the published CLI into an isolated environment
-with Python 3.11 or newer. The installer links `ev` and `evok` under
+with Python 3.11 or newer. The installer pins the published Evok
+version and links `ev` and `evok` under
 `~/.local/bin`. Set `PYTHON` to select another interpreter.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/wispsy/evok/v0.19.0/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/wispsy/evok/main/install.sh | sh
 ev --version
 ```
 
