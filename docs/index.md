@@ -4,7 +4,7 @@ Evok (`ev`) provides programmable Python dependency resolution, project
 installation, and distribution builds.
 
 Evok and Evok Build require CPython 3.11 or newer. The
-[installation guide](../README.md#installation-and-compatibility) describes
+[installation guide](https://github.com/wispsy/evok#installation-and-compatibility) describes
 the supported platforms and where to get the two distributions.
 
 ## Core Features
@@ -17,3 +17,17 @@ the supported platforms and where to get the two distributions.
 - Inspect static imports and load packages from selected directories with scoped import hooks.
 
 See the [CLI reference](cli.md), [Python API](api.md), and [architecture](architecture.md).
+
+[Evok Build](evok-build.md) covers standalone backend installation, PEP 517,
+editable builds, and project layout.
+
+```{toctree}
+:maxdepth: 2
+
+cli
+api
+evok-build
+architecture
+benchmarks
+releasing
+```

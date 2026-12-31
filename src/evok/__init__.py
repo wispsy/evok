@@ -5,7 +5,7 @@ from importlib import import_module
 from evok.pep440 import BitPackedVersion, SpecifierSet, VersionSpecifier
 from evok.requirements import Requirement
 
-__version__ = "0.18.1"
+__version__ = "0.19.0"
 
 _APPLICATION_EXPORTS = {
     "Environment": "evok.environment",
