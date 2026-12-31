@@ -53,7 +53,7 @@ Declare the backend in your project's `pyproject.toml`.
 
 ```toml
 [build-system]
-requires = ["evok-build>=0.2.2,<0.3"]
+requires = ["evok-build>=0.2.0,<0.3.0"]
 build-backend = "evok_build.backend"
 ```
 
@@ -68,7 +68,7 @@ artifact = builder.execute(plan)
 print(artifact.path, artifact.sha256)
 ```
 
-The backend supports static project metadata, package discovery, package
+The first backend supports static project metadata, package discovery, package
 data, console and GUI scripts, and reproducible archive metadata. Use
 `[tool.evok-build]` to configure module roots and names, namespace packages,
 type stubs, source and wheel file selection, and wheel data directories.
@@ -99,8 +99,6 @@ that can run with an existing Python interpreter, Evok also offers
 library. Native extension modules must be available outside the zip archive.
 
 ## Documentation
-
-- [Evok Build guide](https://github.com/wispsy/evok/blob/main/docs/evok-build.md)
 
 - [Backend configuration and macOS targets](https://github.com/wispsy/evok/blob/main/docs/cli.md#compile-a-macos-app)
 - [Python API reference](https://github.com/wispsy/evok/blob/main/docs/api.md)
