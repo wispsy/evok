@@ -7,14 +7,10 @@ them offline through `backend-path`.
 
 ## Qualify a release candidate
 
-Main pull requests run the pinned Linux source checks, installed artifact
-checks on Linux and macOS, and a focused Windows x64 job at Python 3.11.
-Nested compatibility pull requests run the focused Windows job to verify
-platform changes before integration.
-
-Run the [Release qualification workflow](https://github.com/wispsy/evok/actions/workflows/release-qualification.yml)
-once for the final candidate. It checks Python 3.11, 3.12, 3.13, and 3.14 on
-Linux x64, macOS arm64, and Windows x64. It uses one runner per platform.
+Qualify the reviewed release candidate through the private runner-pilot
+matrix on Linux x64, macOS arm64, and Windows x64. Use the manual
+[release qualification workflow](https://github.com/wispsy/evok/actions/workflows/release-qualification.yml)
+when expanding the interpreter matrix across Python 3.11–3.14.
 Each interpreter builds the frontend and backend from source, verifies their
 metadata, and installs the artifacts outside the checkout. The backend checks
 cover pip's isolated wheel, source, and editable build paths. Evok imports a
@@ -50,8 +46,8 @@ To build and check both distributions locally with Python 3.11, run:
 ```sh
 uv build --offline --no-sources --python 3.11 packages/evok-build --out-dir dist-backend
 uv build --offline --no-sources --python 3.11 . --out-dir dist
-python3.11 scripts/check_release.py dist-backend --distribution evok-build --tag evok-build-v0.2.0 --output backend.json
-python3.11 scripts/check_release.py dist --tag v0.9.0 --output frontend.json
+python3.11 scripts/check_release.py dist-backend --distribution evok-build --tag evok-build-v0.2.2 --output backend.json
+python3.11 scripts/check_release.py dist --tag v0.19.0 --output frontend.json
 python3.11 scripts/qualify_build.py dist-backend
 python3.11 scripts/qualify_pip.py dist dist-backend
 python3.11 scripts/qualify_native.py dist --backend-directory dist-backend
@@ -59,13 +55,21 @@ python3.11 scripts/qualify_native.py dist --backend-directory dist-backend
 
 ## Publish GitHub and GitLab releases
 
-Use the same qualified main commit on both forges for each release. Tag Evok
-0.9.0 as `v0.9.0`. Attach its wheel, source distribution, and checksum receipt
-from the qualified Linux Python 3.11 artifacts to each release. Evok 0.9.0
-uses the published Evok Build 0.2.0 baseline. For future backend releases,
-publish any required backend version before its frontend. Verify the tag and
-uploaded files on both forges. The Markdown documentation travels with main and the source
-archives.
+Use the same qualified main commit on both forges for each release. Use
+`v<VERSION>` for Evok and `evok-build-v<VERSION>` for the backend. Attach
+the wheel, source distribution, and checksum receipt from the qualified
+Linux build to each release. Verify that both tags resolve to the same
+commit and that the uploaded files match the receipt.
+
+Build the shared documentation site before tagging:
+
+```sh
+uv run --no-project --with-requirements docs/requirements.txt \
+  sphinx-build -W --keep-going -b html docs /tmp/evok-docs
+```
+
+Read the Docs can import the Evok repository as one project using its root
+configuration. The contents page includes Evok and Evok Build.
 
 ## Publish to PyPI
 

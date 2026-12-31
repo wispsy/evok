@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.19.0
+
+- Complete bounded PLAN-02 declared build cache qualification. Reuse artifacts
+  for verified source, pinned index, local-wheel, and workspace Evok Build
+  inputs. Receipts record bootstrap wheel identity and workspace provenance.
+- Qualify pinned standalone Flit, uv-build, and Hatchling profiles against
+  independent cold and warm builds. Ordinary isolated hooks handle projects
+  outside those profiles. Reject linked inputs in isolated cache snapshots.
+- Reconcile installation, contributor, and release guides. Build one Sphinx
+  documentation site for Evok and Evok Build.
+
 ## 0.18.1
 
 - Expose reusable PEP 440 and PEP 508 primitives. Validate marker syntax

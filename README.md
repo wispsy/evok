@@ -40,7 +40,7 @@ source distributions, and locked editable installs.
 
 Evok and Evok Build run on CPython 3.11+. Release qualification covers
 Linux x64, macOS arm64, and Windows x64 on Python 3.11 through 3.14.
-The backend can be used with pip, uv, or any PEP 517 frontend. Evok depends on
+The backend works with pip, uv, and other PEP 517 frontends. Evok depends on
 the first-party backend. Neither distribution requires third-party Python
 packages at runtime. A project declares its own interpreter requirement.
 
@@ -50,7 +50,7 @@ and source archives for these versions. To install from downloaded release
 wheels, pass both files to pip from the directory where you saved them.
 
 ```sh
-python -m pip install evok_build-0.2.2-py3-none-any.whl evok-0.17.0-py3-none-any.whl
+python -m pip install evok_build-0.2.2-py3-none-any.whl evok-0.19.0-py3-none-any.whl
 ev --version
 ```
 
@@ -73,7 +73,7 @@ with Python 3.11 or newer. The installer links `ev` and `evok` under
 `~/.local/bin`. Set `PYTHON` to select another interpreter.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/wispsy/evok/v0.17.0/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/wispsy/evok/v0.19.0/install.sh | sh
 ev --version
 ```
 
@@ -157,15 +157,18 @@ ev info
 
 ## Contributor quality checks
 
-For contributor quality checks, run `ev install --group quality` and
-`ev exec -m peaches check src tests packages/evok-build/src`. To produce the
-same syntax, lint, architecture, and advice reports as CI, run
-`ev exec python scripts/qualify_peaches.py dist/quality`.
-CI requires Peaches syntax verification on Python 3.12, 3.13, and 3.14. Each
-job checks malformed source, compile-only errors, and grammar that varies by
-interpreter version. The Python 3.12 job also collects advisory lint,
-architecture, and advice reports. Ruff and pytest with coverage provide
-the independent gates.
+Install the quality group with `ev install --group quality` on Python 3.12
+or newer. Run the same Core v2 lint check used for Evok:
+
+```sh
+ev exec peaches lint --isolated --profile wispsy-core-v2 --target-version 3.11 \
+  src packages/evok-build/src tests pyproject.toml packages/evok-build/pyproject.toml
+```
+
+Run `ev exec python scripts/qualify_peaches.py dist/quality` to collect the
+syntax, lint, architecture, and advice reports. The broad Ruff audit and
+pytest comparisons are independent qualification tools. The
+[release guide](docs/releasing.md) describes their coverage.
 
 ## Programmatic Python API
 
@@ -194,6 +197,7 @@ with Environment.ephemeral(graph) as env:
 
 ## Documentation
 
+- [Evok Build](docs/evok-build.md)
 - [System Architecture](docs/architecture.md)
 - [Release qualification](docs/releasing.md)
 - [CLI Reference](docs/cli.md)
