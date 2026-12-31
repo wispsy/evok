@@ -2,7 +2,7 @@
 set -eu
 
 package='evok'
-version='0.17.0'
+version='0.19.0'
 commands='ev evok'
 python=${PYTHON:-python3}
 if ! "$python" -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
