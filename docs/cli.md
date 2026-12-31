@@ -342,8 +342,8 @@ needs a declared build backend. Build dependency cycles report the chain.
 Receipts include the workspace-relative path, manifest digest, and wheel
 digest of each selected workspace build dependency, including its own build
 requirements. A verified requirement wheel can be shared within a single
-build invocation. Declared artifact caching remains disabled across
-invocations. Workspace projects are installed as wheels in the build
+build invocation. Cross-invocation reuse is limited to the qualified
+profiles above. Workspace projects are installed as wheels in the build
 environment. Trusted backend code can read or write its working directory
 and run subprocesses.
 
